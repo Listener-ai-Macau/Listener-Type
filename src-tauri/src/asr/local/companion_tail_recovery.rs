@@ -168,27 +168,37 @@ async fn review_undelivered_audio(
     };
     let _lane = wait_for_review_lane(&REVIEW_LANE, &still_needed).await?;
     let prefix = capture.upgrade()?.audio_samples(checkpoint - REFERENCE_SAMPLES, checkpoint)?;
-    let preparation_cancel = Arc::clone(cancelled);
-    let detector = tokio::task::spawn_blocking(move || {
-        LocalTailPresence::prepare(&prefix, &preparation_cancel)
-    }).await.ok().flatten()?;
-    let mut audio = loop {
-        if !still_needed() { return None; }
-        if let Some(pcm) = capture.upgrade()?.audio_samples(from, through) {
-            break pcm;
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
+    let preceding = prefix[prefix.len() - CONTEXT_SAMPLES * 2..].to_vec();
+    let verified_source = async {
+        let preparation_cancel = Arc::clone(cancelled);
+        let detector = tokio::task::spawn_blocking(move || {
+            LocalTailPresence::prepare(&prefix, &preparation_cancel)
+        }).await.ok().flatten()?;
+        let mut audio = loop {
+            if !still_needed() { return None; }
+            if let Some(pcm) = capture.upgrade()?.audio_samples(from, through) {
+                break pcm;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
+        let scoring_cancel = Arc::clone(cancelled);
+        let relative_end = tokio::task::spawn_blocking(move || {
+            detector.last_common_chunk(&mut audio, (checkpoint - from) * 2, &scoring_cancel)
+        }).await.ok().flatten()?;
+        let positive_end = from + relative_end / 2;
+        if positive_end <= onset || !still_needed() { return None; }
+        Some((positive_end + TRAILING_CONTEXT_SAMPLES).min(through))
     };
-    let scoring_cancel = Arc::clone(cancelled);
-    let relative_end = tokio::task::spawn_blocking(move || {
-        detector.last_common_chunk(&mut audio, (checkpoint - from) * 2, &scoring_cancel)
-    }).await.ok().flatten()?;
-    let positive_end = from + relative_end / 2;
-    if positive_end <= onset || !still_needed() { return None; }
-    let source_end = (positive_end + TRAILING_CONTEXT_SAMPLES).min(through);
+    // These contexts end at the already confirmed edit. Calculate them while
+    // the owner model is checking the uncommitted audio.
+    let (source_end, prefix_contexts) = tokio::join!(
+        verified_source,
+        prepare_prefix_contexts(&preceding, cancelled),
+    );
+    let source_end = source_end?;
     let context = capture.upgrade()?.audio_samples(checkpoint - CONTEXT_SAMPLES, source_end)?;
     owner_verified_through.store(source_end, Ordering::Release);
-    let text = decode_consistent_suffix(&context, accepted_ending, cancelled).await?;
+    let text = decode_consistent_suffix(&context, accepted_ending, cancelled, prefix_contexts).await?;
     Some(ReviewedSuffix { source_end, text })
 }
 
@@ -237,18 +247,46 @@ fn onset_after_quiet_gap(pcm: &[u8]) -> Option<usize> {
     }).map(|i| i * ENERGY_FRAME_SAMPLES)
 }
 
+async fn prepare_prefix_contexts(
+    preceding: &[u8],
+    cancelled: &AtomicBool,
+) -> [Option<String>; 2] {
+    let mut prepared = [None, None];
+    for (&duration, result) in CONTEXT_MS.iter().zip(&mut prepared) {
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
+        let start = preceding.len() - duration * SAMPLES_PER_MS * 2;
+        let Ok(CompanionPreview::Decoded(text)) = companion_models::preview(
+            CompanionModel::Paraformer, preceding[start..].to_vec(),
+        ).await else { break; };
+        *result = Some(text);
+    }
+    prepared
+}
+
 async fn decode_consistent_suffix(
-    context: &[u8], committed_text: &str, cancelled: &AtomicBool,
+    context: &[u8],
+    committed_text: &str,
+    cancelled: &AtomicBool,
+    prepared: [Option<String>; 2],
 ) -> Option<String> {
     let committed = spoken_key(committed_text);
     let boundary = CONTEXT_SAMPLES * 2;
     let mut agreement: Option<String> = None;
+    let mut prepared = prepared.into_iter();
     for duration in CONTEXT_MS {
         let start = boundary - duration * SAMPLES_PER_MS * 2;
         if cancelled.load(Ordering::Acquire) { return None; }
-        let CompanionPreview::Decoded(before) = companion_models::preview(
-            CompanionModel::Paraformer, context[start..boundary].to_vec(),
-        ).await.ok()? else { return None };
+        let before = match prepared.next().flatten() {
+            Some(before) => before,
+            None => {
+                let CompanionPreview::Decoded(before) = companion_models::preview(
+                    CompanionModel::Paraformer, context[start..boundary].to_vec(),
+                ).await.ok()? else { return None; };
+                before
+            }
+        };
         if !committed.ends_with(&spoken_key(&before)) { continue; }
         if cancelled.load(Ordering::Acquire) { return None; }
         let CompanionPreview::Decoded(with_tail) = companion_models::preview(
