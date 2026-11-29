@@ -713,8 +713,12 @@ async fn try_local_phrase_before_pause(
     };
     for cut in local_live_phrase::live_phrase_candidate_cuts(&pcm) {
         let Ok(CompanionPreview::Decoded(left)) = decode(&pcm[..cut]).await else { return };
+        let Some((agreement, expected_suffix)) = observations.prefix_and_expected_suffix(whole, &left)
+        else { continue; };
         let Ok(CompanionPreview::Decoded(right)) = decode(&pcm[cut..]).await else { return };
-        let Some(agreement) = observations.agreed_prefix(whole, &left, &right) else { continue };
+        if crate::transcript_boundary::content_key(&right) != expected_suffix {
+            continue;
+        }
         if source == DictationInputSource::EmbeddedBle && start == 0
             && resolve_first_local_wake_revision(inner, owner, capture, agreement).await
                 == LocalWakeReplayProgress::Pending

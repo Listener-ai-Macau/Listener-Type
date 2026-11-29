@@ -8,6 +8,8 @@ const MIN_BEFORE_CUT_MS: u64 = 1_800;
 const MIN_AFTER_CUT_MS: u64 = 1_100;
 const MAX_AFTER_CUT_MS: u64 = 3_000;
 const GAP_WINDOW_MS: usize = 80;
+const MIN_PREFIX_CHARS: usize = 8;
+const MIN_SUFFIX_CHARS: usize = 4;
 
 #[derive(Default)]
 pub(super) struct LivePhraseObservations {
@@ -32,18 +34,26 @@ impl LivePhraseObservations {
             return false;
         }
         self.next_check_ms = end_ms.saturating_add(CHECK_INTERVAL_MS);
-        true
+        let whole = &self.keys[2];
+        // No independent split can pass if the recent decodes disagree
+        // within the required prefix or the whole has no room for its tail.
+        let Some((prefix_end, _)) = whole.char_indices().nth(MIN_PREFIX_CHARS) else {
+            return false;
+        };
+        whole[prefix_end..].chars().take(MIN_SUFFIX_CHARS).count() == MIN_SUFFIX_CHARS
+            && self.keys.iter().all(|prior| prior.starts_with(&whole[..prefix_end]))
     }
 
-    pub(super) fn agreed_prefix<'a>(
-        &self, whole: &'a str, before: &str, after: &str,
-    ) -> Option<&'a str> {
+    pub(super) fn prefix_and_expected_suffix<'a>(
+        &self, whole: &'a str, before: &str,
+    ) -> Option<(&'a str, String)> {
         let before = content_key(before);
-        let after = content_key(after);
         let whole_key = content_key(whole);
-        if self.keys.len() != 3 || before.chars().count() < 8 || after.chars().count() < 4
+        let suffix = whole_key.strip_prefix(&before)?;
+        if self.keys.len() != 3
+            || before.chars().count() < MIN_PREFIX_CHARS
+            || suffix.chars().count() < MIN_SUFFIX_CHARS
             || !self.keys.iter().all(|prior| prior.starts_with(&before))
-            || !whole_key.strip_prefix(&before).is_some_and(|tail| tail == after)
         {
             return None;
         }
@@ -65,7 +75,7 @@ impl LivePhraseObservations {
                 {
                     return None;
                 }
-                return Some(&whole[..end]);
+                return Some((&whole[..end], suffix.to_owned()));
             }
         }
         None
@@ -101,20 +111,27 @@ pub(super) fn live_phrase_candidate_cuts(pcm: &[u8]) -> impl Iterator<Item = usi
 mod tests {
     use super::*;
 
+    fn agreed_prefix<'a>(
+        evidence: &LivePhraseObservations, whole: &'a str, before: &str, after: &str,
+    ) -> Option<&'a str> {
+        let (prefix, expected) = evidence.prefix_and_expected_suffix(whole, before)?;
+        (content_key(after) == expected).then_some(prefix)
+    }
+
     #[test]
     fn independent_decodes_need_an_agreeing_prefix_and_complete_tail() {
         let mut evidence = LivePhraseObservations::default();
         assert!(!evidence.observe(0, 2_100, "今天下午把会议记录读"));
         assert!(!evidence.observe(0, 2_800, "今天下午把会议记录读一遍好"));
         assert!(evidence.observe(0, 4_200, "今天下午把会议记录读一遍好了再说"));
-        assert_eq!(evidence.agreed_prefix("今天下午把会议记录读一遍好了再说",
+        assert_eq!(agreed_prefix(&evidence, "今天下午把会议记录读一遍好了再说",
             "今天下午把会议记录", "读一遍好了再说"), Some("今天下午把会议记录"));
-        assert_eq!(evidence.agreed_prefix("今天下午把会议记录读一遍好了再说",
+        assert_eq!(agreed_prefix(&evidence, "今天下午把会议记录读一遍好了再说",
             "今天上午把会议记录", "读一遍好了再说"), None);
-        assert_eq!(evidence.agreed_prefix("今天下午把会议记录读一遍好了再说",
+        assert_eq!(agreed_prefix(&evidence, "今天下午把会议记录读一遍好了再说",
             "今天下午把会议记录", "好了再说"), None);
         // The complete current view can still disagree with older speech.
-        assert_eq!(evidence.agreed_prefix("今天上午把会议记录读一遍好了再说",
+        assert_eq!(agreed_prefix(&evidence, "今天上午把会议记录读一遍好了再说",
             "今天上午把会议记录", "读一遍好了再说"), None);
     }
 
@@ -124,9 +141,9 @@ mod tests {
         evidence.observe(0, 2_200, "Please reopen the Listener");
         evidence.observe(0, 2_800, "Please reopen the Listener app");
         evidence.observe(0, 4_200, "Please reopen the Listener application");
-        assert_eq!(evidence.agreed_prefix("Please reopen the Listener application",
+        assert_eq!(agreed_prefix(&evidence, "Please reopen the Listener application",
             "Please reopen the Lis", "tener application"), None);
-        assert_eq!(evidence.agreed_prefix("Please reopen the Listener application",
+        assert_eq!(agreed_prefix(&evidence, "Please reopen the Listener application",
             "Please reopen the Listener", "application"), Some("Please reopen the Listener"));
     }
 
@@ -140,11 +157,27 @@ mod tests {
         assert!(candidates[0].abs_diff(candidates[1]) >= 160 * 32);
         assert!(live_phrase_candidate_cuts(&[0; 2_000 * 32]).next().is_none());
         let mut evidence = LivePhraseObservations::default();
-        evidence.observe(0, 2_100, "第一份会议记录");
-        assert!(!evidence.observe(0, 2_800, "第一份会议记录"));
-        assert!(evidence.observe(0, 4_400, "第一份会议记录和具体决议"));
-        assert!(!evidence.observe(0, 5_200, "第一份会议记录和具体决议继续"));
+        evidence.observe(0, 2_100, "第一份完整会议记录");
+        assert!(!evidence.observe(0, 2_800, "第一份完整会议记录"));
+        assert!(evidence.observe(0, 4_400, "第一份完整会议记录和具体决议"));
+        assert!(!evidence.observe(0, 5_200, "第一份完整会议记录和具体决议继续"));
         assert!(!evidence.observe(4_400, 8_000, "后面的会议记录完全不同"));
+    }
+
+    #[test]
+    fn incompatible_or_short_observations_skip_the_split_search() {
+        let mut evidence = LivePhraseObservations::default();
+        evidence.observe(0, 2_100, "今天上午把会议记录给我看");
+        evidence.observe(0, 2_800, "今天下午把会议记录给我看");
+        assert!(!evidence.observe(0, 3_600, "今天下午把会议记录给我看"));
+        evidence.observe(0, 4_400, "今天下午把会议记录给我看");
+        assert!(evidence.observe(0, 5_200, "今天下午把会议记录给我看"));
+
+        let mut evidence = LivePhraseObservations::default();
+        evidence.observe(0, 2_100, "今天下午把会议记录给我");
+        evidence.observe(0, 2_800, "今天下午把会议记录给我");
+        assert!(!evidence.observe(0, 3_600, "今天下午把会议记录给我"));
+        assert!(evidence.observe(0, 5_200, "今天下午把会议记录给我看"));
     }
 
     #[cfg(target_os = "windows")]
@@ -172,10 +205,12 @@ mod tests {
                     let CompanionPreview::Decoded(before) =
                         transcribe_live(kind, pcm[..cut].to_vec(), timeout, || true).await.unwrap()
                     else { panic!("the isolated model is ready"); };
+                    let Some((prefix, expected)) = observations.prefix_and_expected_suffix(&whole, &before)
+                    else { continue; };
                     let CompanionPreview::Decoded(after) =
                         transcribe_live(kind, pcm[cut..].to_vec(), timeout, || true).await.unwrap()
                     else { panic!("the isolated model is ready"); };
-                    if let Some(prefix) = observations.agreed_prefix(&whole, &before, &after) {
+                    if content_key(&after) == expected {
                         agreed = Some((end, content_key(prefix)));
                         break;
                     }
