@@ -572,6 +572,10 @@ struct PendingAudioControlWrite {
 }
 
 impl PendingAudioControlWrite {
+    fn is_processing_hint(&self) -> bool {
+        self.request.as_ref().is_some_and(AudioControlRequest::is_processing_hint)
+    }
+
     fn start(
         control: &GattCharacteristic,
         request: AudioControlRequest,
@@ -790,29 +794,30 @@ fn poll_pending_audio_control_write(
     }
 }
 
+fn audio_control_request_is_live(request: &AudioControlRequest) -> bool {
+    let queued = request.queued_at.elapsed();
+    if !request.cancelled.load(Ordering::Acquire) && queued < request.timeout {
+        return true;
+    }
+    log::warn!(
+        "[embedded-ble] expired active audio control request skipped label={} queued_ms={}",
+        request.label, queued.as_millis(),
+    );
+    // Expiry belongs to this request, not to the capture worker.
+    let _ = request.result_tx.send(Err(format!(
+        "active Listener BLE audio control request expired in queue: {}",
+        request.label
+    )));
+    false
+}
+
 fn next_live_audio_control_request(
     rx: &mpsc::Receiver<AudioControlRequest>,
 ) -> Option<AudioControlRequest> {
     while let Ok(request) = rx.try_recv() {
-        let queued_ms = request.queued_at.elapsed().as_millis();
-        if request.cancelled.load(Ordering::Acquire)
-            || request.queued_at.elapsed() >= request.timeout
-        {
-            log::warn!(
-                "[embedded-ble] expired active audio control request skipped label={} queued_ms={}",
-                request.label,
-                queued_ms
-            );
-            // Expiry belongs to this request, not to the capture worker.
-            // Dropping the reply sender here looks like worker disconnection
-            // to a caller that is still inside its reply grace period.
-            let _ = request.result_tx.send(Err(format!(
-                "active Listener BLE audio control request expired in queue: {}",
-                request.label
-            )));
-            continue;
+        if audio_control_request_is_live(&request) {
+            return Some(request);
         }
-        return Some(request);
     }
     None
 }
@@ -1489,7 +1494,8 @@ fn capture_notification_events_until_cancelled_impl(
     let mut refresh_deferred_at_clean_stop = false;
     let mut next_pipeline_snapshot_at = Instant::now();
     loop {
-        cleanup.poll_audio_control_requests(&control_rx);
+        let heartbeat_due = next_type_heartbeat.is_some_and(|due| Instant::now() >= due);
+        cleanup.poll_audio_control_requests(&control_rx, heartbeat_due);
         let now = Instant::now();
         match cleanup.take_type_heartbeat_preempted() {
             Some(BackgroundTypeControlKind::Heartbeat) => {

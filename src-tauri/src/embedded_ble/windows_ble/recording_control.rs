@@ -99,6 +99,7 @@ fn send_processing_hint_control_command(
                 log::info!("[embedded-ble] {label} sent via active capture");
                 return Ok(());
             }
+            Err(err) if err == PROCESSING_HINT_SUPERSEDED => return Err(err),
             Err(err) => {
                 log::warn!(
                     "[embedded-ble] active {label} write failed; trying USB serial processing hint fallback: {err}"

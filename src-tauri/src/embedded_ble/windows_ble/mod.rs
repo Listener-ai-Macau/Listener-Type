@@ -434,6 +434,22 @@ struct AudioControlRequest {
     result_tx: mpsc::Sender<Result<(), String>>,
 }
 
+const PROCESSING_HINT_SUPERSEDED: &str = "BLE processing hint superseded by capture control";
+
+impl AudioControlRequest {
+    fn is_processing_hint(&self) -> bool {
+        matches!(
+            self.bytes.as_slice(),
+            b"VREC:PROCESSING:START\n" | b"VREC:PROCESSING:STOP\n"
+                | b"VREC:PROCESSING:DONE\n" | b"VREC:PROCESSING:WARN\n"
+        )
+    }
+
+    fn skip_processing_hint(self) {
+        let _ = self.result_tx.send(Err(PROCESSING_HINT_SUPERSEDED.to_owned()));
+    }
+}
+
 #[derive(Clone)]
 struct ActiveAudioControlSender {
     capture_id: u64,
@@ -5410,6 +5426,7 @@ struct NotifyCleanup {
     session_status_token: Option<EventRegistrationToken>,
     audio_control_registration: Option<ActiveAudioControlRegistration>,
     pending_audio_control: Option<PendingAudioControlWrite>,
+    queued_processing_hint: Option<AudioControlRequest>,
     type_heartbeat_preempted: Option<BackgroundTypeControlKind>,
     type_heartbeat_open: bool,
     pending_type_heartbeat: Option<PendingTypeHeartbeat>,
@@ -5428,6 +5445,7 @@ impl NotifyCleanup {
             session_status_token: None,
             audio_control_registration: None,
             pending_audio_control: None,
+            queued_processing_hint: None,
             type_heartbeat_preempted: None,
             type_heartbeat_open: false,
             pending_type_heartbeat: None,
@@ -5601,6 +5619,10 @@ impl NotifyCleanup {
         self.mark_control_readiness(CaptureControlState::Closed);
         // An old pending HB must not renew readiness after BYE or an OTA handoff.
         self.pending_type_heartbeat.take();
+        self.preempt_processing_hint_write();
+        if let Some(hint) = self.queued_processing_hint.take() {
+            hint.skip_processing_hint();
+        }
         if let Some(pending) = self.pending_audio_control.take() {
             pending.finish(Err(
                 "active Listener BLE audio control capture closed".to_string(),
@@ -5670,13 +5692,51 @@ impl NotifyCleanup {
         self.notify_disabled = true;
     }
 
-    fn poll_audio_control_requests(&mut self, rx: &mpsc::Receiver<AudioControlRequest>) {
+    fn preempt_processing_hint_write(&mut self) {
+        if self.pending_audio_control.as_ref().is_some_and(PendingAudioControlWrite::is_processing_hint) {
+            if let Some(pending) = self.pending_audio_control.take() {
+                // The write may already have reached the device. Report that
+                // ownership was superseded without replaying it via USB.
+                pending.finish(Err(PROCESSING_HINT_SUPERSEDED.to_owned()));
+            }
+        }
+    }
+
+    fn next_audio_control_request(
+        &mut self,
+        rx: &mpsc::Receiver<AudioControlRequest>,
+        heartbeat_due: bool,
+    ) -> Option<AudioControlRequest> {
+        while let Some(request) = next_live_audio_control_request(rx) {
+            if !request.is_processing_hint() {
+                return Some(request);
+            }
+            // These hints report the latest presentation state; keep only
+            // the latest queued state while the channel is in use.
+            if let Some(previous) = self.queued_processing_hint.replace(request) {
+                previous.skip_processing_hint();
+            }
+        }
+        if heartbeat_due || self.pending_type_heartbeat.is_some() || self.pending_audio_control.is_some() {
+            return None;
+        }
+        self.queued_processing_hint.take().filter(audio_control_request_is_live)
+    }
+
+    fn poll_audio_control_requests(
+        &mut self,
+        rx: &mpsc::Receiver<AudioControlRequest>,
+        heartbeat_due: bool,
+    ) {
         poll_pending_audio_control_write(&mut self.pending_audio_control, self.target.control.as_ref());
-        if self.pending_audio_control.is_some() {
+        if self.pending_audio_control.as_ref().is_some_and(|write| !write.is_processing_hint()) {
             return;
         }
+        if heartbeat_due {
+            self.preempt_processing_hint_write();
+        }
 
-        while let Some(request) = next_live_audio_control_request(rx) {
+        while let Some(request) = self.next_audio_control_request(rx, heartbeat_due) {
             if request.bytes == b"TYPE:OTA\n"
                 && !ota_control_dispatch_allowed(self.capture_id)
             {
@@ -5684,6 +5744,13 @@ impl NotifyCleanup {
                     "Listener OTA handoff capture lost control readiness before dispatch".to_string(),
                 ));
                 continue;
+            }
+            if !request.is_processing_hint() {
+                self.preempt_processing_hint_write();
+                if let Some(hint) = self.queued_processing_hint.take() {
+                    hint.skip_processing_hint();
+                }
+                self.preempt_background_type_control();
             }
             let queued_ms = request.queued_at.elapsed().as_millis();
             if request.label == "audio control stop" || queued_ms >= 50 {
@@ -5693,18 +5760,12 @@ impl NotifyCleanup {
                     queued_ms
                 );
             }
-            // Release background ownership before borrowing this target for
-            // the urgent operation. Preemption does not replace the target.
-            self.preempt_background_type_control();
             let Some(control) = self.target.control.as_ref() else {
                 let _ = request.result_tx.send(Err(
                     "active Listener BLE capture has no audio control characteristic".to_string(),
                 ));
                 continue;
             };
-            // Urgent recording control owns the characteristic. A readiness
-            // heartbeat is disposable and must not serialize ENSURE/STOP
-            // behind its WinRT timeout.
             match PendingAudioControlWrite::start(control, request) {
                 Ok(pending) => self.pending_audio_control = Some(pending),
                 Err((request, err)) => {
