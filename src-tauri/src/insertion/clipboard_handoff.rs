@@ -1102,7 +1102,9 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     let _ = reply.send(PasteResult { status: InsertStatus::Failed, terminal_decision, receipt: None, range_permission });
                     continue;
                 }
-                finish(&mut pending, RetentionResult::Superseded);
+                if !local_append {
+                    finish(&mut pending, RetentionResult::Superseded);
+                }
                 log::info!("[insertion] paste readback captured available={} capture_ms={} payload_chars={}",
                     before.is_some(), capture_started.elapsed().as_millis(), payload.chars().count());
                 // The clipboard writer and receipt share one owner generation.
@@ -1181,15 +1183,57 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                         }
                     })
                 } else { None };
-                *owner = owner.wrapping_add(1);
+                #[cfg(target_os = "windows")]
+                let staged_local_revision = if local_append {
+                    let guard = revisable_guard.as_ref().expect("guarded local append");
+                    let expected_transport = match (scope.as_ref(), paste_receipt.as_ref()) {
+                        (Some(scope), _) if scope.previous_body.is_empty() => Some(guard.origin),
+                        (Some(_), Some(prior)) => Some(prior.ticket()),
+                        _ => None,
+                    };
+                    let result = expected_transport.ok_or(SessionRangePermission::Revoked)
+                        .and_then(|expected| begin_guarded_local_transport(payload, expected, &mut owner, || {
+                            (guard.current)() && reader.as_ref()
+                                .and_then(|reader| reader.current_observation().ok()) == Some(true)
+                        }));
+                    match result {
+                        Ok(revision) => {
+                            finish(&mut pending, RetentionResult::Superseded);
+                            revision
+                        }
+                        Err(range_permission) => {
+                            // No keys were submitted. A busy clipboard or a transient
+                            // focus read must not replace the prior editor receipt.
+                            log::info!("[insertion] local paste transport deferred session_id={:?} permission={range_permission:?}",
+                                scope.as_ref().map(|scope| scope.session_id));
+                            let _ = reply.send(PasteResult { status: InsertStatus::DeferredNoTarget,
+                                terminal_decision, receipt: None, range_permission });
+                            continue;
+                        }
+                    }
+                } else {
+                    *owner = owner.wrapping_add(1);
+                    None
+                };
+                #[cfg(not(target_os = "windows"))]
+                let staged_local_revision = {
+                    *owner = owner.wrapping_add(1);
+                    None
+                };
                 let current_ticket = *owner;
                 #[cfg(not(target_os = "macos"))]
                 let result = if let Some(guard) = explicit_target.as_ref() {
                     super::insert_explicit_target_now(payload, shortcut, || guard.dispatch_current()
                         && reader.as_ref().and_then(|reader| reader.current_observation().ok()) == Some(true))
                 } else if let Some(guard) = revisable_guard.as_ref() {
-                    super::insert_explicit_target_now(payload, shortcut, || (guard.current)()
-                        && reader.as_ref().and_then(|reader| reader.current_observation().ok()) == Some(true))
+                    let current = || (guard.current)()
+                        && reader.as_ref().and_then(|reader| reader.current_observation().ok()) == Some(true);
+                    #[cfg(target_os = "windows")]
+                    { super::dispatch_staged_target_now(shortcut, || current()
+                        && staged_local_revision.is_some()
+                        && staged_local_revision == clipboard_revision()) }
+                    #[cfg(not(target_os = "windows"))]
+                    { super::insert_explicit_target_now(payload, shortcut, current) }
                 } else if guarded_tail {
                     #[cfg(target_os = "windows")]
                     {
@@ -1216,7 +1260,9 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                         InsertStatus::Failed
                     }
                 };
-                let revision = clipboard_revision();
+                // Carry the staged local revision through the key dispatch.
+                // A newer copy cannot be adopted as this recording's lease.
+                let revision = if local_append { staged_local_revision } else { clipboard_revision() };
                 let dispatched_at = Instant::now();
                 let dispatched = matches!(result, InsertStatus::PasteSent | InsertStatus::Inserted);
                 let (completion, receipt_handle) = if dispatched {
@@ -1578,10 +1624,43 @@ fn clipboard_revision() -> Option<u64> {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn begin_guarded_local_transport(
+    text: &str,
+    expected: ClipboardTicket,
+    owner: &mut u64,
+    current: impl FnOnce() -> bool,
+) -> Result<Option<u64>, SessionRangePermission> {
+    if !still_owns_transport(expected.id, *owner, expected.revision, clipboard_revision()) {
+        return Err(SessionRangePermission::Revoked);
+    }
+    if !current() {
+        return Err(SessionRangePermission::NotRequested);
+    }
+    match write_text_if_current(text, expected.revision, true) {
+        RetentionResult::Stored => {
+            let revision = clipboard_revision();
+            *owner = owner.wrapping_add(1);
+            Ok(revision)
+        }
+        RetentionResult::Failed if expected.revision == clipboard_revision() => {
+            Err(SessionRangePermission::NotRequested)
+        }
+        // A different clipboard generation, including an incomplete write,
+        // is not authority to retry or replace another application's copy.
+        _ => Err(SessionRangePermission::Revoked),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn publish_retained_if_current(text: &str, expected_revision: Option<u64>) -> RetentionResult {
+    write_text_if_current(text, expected_revision, false)
+}
+
 /// The OS clipboard lock, rather than only our worker mutex, must cover both
 /// the sequence check and publication: another process can copy between them.
 #[cfg(target_os = "windows")]
-fn publish_retained_if_current(text: &str, expected_revision: Option<u64>) -> RetentionResult {
+fn write_text_if_current(text: &str, expected_revision: Option<u64>, paste_transport: bool) -> RetentionResult {
     let mut clipboard = match arboard::Clipboard::new() {
         Ok(clipboard) => clipboard,
         Err(_) => return RetentionResult::Failed,
@@ -1592,6 +1671,12 @@ fn publish_retained_if_current(text: &str, expected_revision: Option<u64>) -> Re
     if expected_revision.is_none() || clipboard_revision() != expected_revision {
         return RetentionResult::Superseded;
     }
+    use arboard::SetExtWindows;
+    let writer = if paste_transport {
+        writer.exclude_from_history().exclude_from_cloud()
+    } else {
+        writer
+    };
     match writer.text(text.to_owned()) {
         Ok(()) => RetentionResult::Stored,
         Err(_) => RetentionResult::Failed,

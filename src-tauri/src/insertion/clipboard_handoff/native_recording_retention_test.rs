@@ -35,6 +35,74 @@ fn retained_publication_preserves_copy_between_check_and_write() {
     assert_eq!(board.get_text().unwrap(), "完整文字 English 𝄞");
 }
 
+
+/// This uses the station's real clipboard with a second thread holding the OS
+/// lock. It exercises transport acquisition without any keyboard injection.
+#[test]
+#[ignore = "requires an isolated clipboard window station"]
+fn guarded_local_transport_retries_when_native_clipboard_is_busy() {
+    use std::ffi::c_void;
+    use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetProcessWindowStation() -> *mut c_void;
+        fn GetUserObjectInformationW(handle: *mut c_void, index: i32,
+            info: *mut c_void, length: u32, needed: *mut u32) -> i32;
+    }
+    let mut name = [0u16; 128];
+    let mut needed = 0;
+    assert_ne!(unsafe { GetUserObjectInformationW(GetProcessWindowStation(), 2,
+        name.as_mut_ptr().cast(), (name.len() * 2) as u32, &mut needed) }, 0);
+    let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    assert!(String::from_utf16_lossy(&name[..end]).starts_with("ListenerClipboardCase_"));
+
+    let mut board = arboard::Clipboard::new().unwrap();
+    board.set_text("previous confirmed paragraph").unwrap();
+    let mut owner = 41;
+    let expected = ClipboardTicket { id: owner, revision: clipboard_revision() };
+    let (locked, locked_receiver) = mpsc::channel();
+    let (release, release_receiver) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        unsafe { OpenClipboard(None) }.expect("hold the private OS clipboard");
+        locked.send(()).unwrap();
+        let _ = release_receiver.recv_timeout(Duration::from_secs(10));
+        unsafe { CloseClipboard() }.unwrap();
+    });
+    locked_receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+    let attempt = begin_guarded_local_transport("later spoken paragraph", expected, &mut owner, || true);
+    let busy_kept_revision = clipboard_revision() == expected.revision;
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(attempt, Err(SessionRangePermission::NotRequested));
+    assert!(busy_kept_revision);
+    assert_eq!(owner, expected.id);
+    assert_eq!(board.get_text().unwrap(), "previous confirmed paragraph");
+
+    let rejected = begin_guarded_local_transport("not allowed in changed editor", expected, &mut owner, || false);
+    assert_eq!(rejected, Err(SessionRangePermission::NotRequested));
+    assert_eq!(owner, expected.id);
+    assert_eq!(clipboard_revision(), expected.revision);
+
+    let fragment = "录中后续段落 with a final word";
+    let staged = begin_guarded_local_transport(fragment, expected, &mut owner, || true).unwrap();
+    assert_ne!(staged, expected.revision);
+    assert_eq!(staged, clipboard_revision());
+    assert_eq!(owner, expected.id + 1);
+    assert_eq!(board.get_text().unwrap(), fragment);
+
+    // A new physical copy can arrive even before an existing app sends keys.
+    // It must win over the older staged payload, including for final retention.
+    let staged_ticket = ClipboardTicket { id: owner, revision: staged };
+    board.set_text("newer user copy").unwrap();
+    assert_eq!(begin_guarded_local_transport("wrong older fragment", staged_ticket, &mut owner, || true),
+        Err(SessionRangePermission::Revoked));
+    assert_eq!(publish_retained_if_current("old recording text", staged_ticket.revision),
+        RetentionResult::Superseded);
+    assert_eq!(owner, staged_ticket.id);
+    assert_eq!(board.get_text().unwrap(), "newer user copy");
+}
+
 /// A controlled counterexample: the product worker's actual queue and the
 /// station's real clipboard, with paste dispatch replaced by a fake target
 /// that intentionally has not read yet. Never sends keys or accesses the

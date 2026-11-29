@@ -729,6 +729,11 @@ fn copy_to_clipboard_with_restore_plan(text: &str) -> Result<ClipboardRestorePla
 #[cfg(not(target_os = "macos"))]
 fn insert_explicit_target_now(text: &str, shortcut: PasteShortcut, still_current: impl Fn() -> bool) -> InsertStatus {
     if copy_to_clipboard_with_restore_plan(text).is_err() { return InsertStatus::Failed; }
+    dispatch_staged_target_now(shortcut, still_current)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dispatch_staged_target_now(shortcut: PasteShortcut, still_current: impl Fn() -> bool) -> InsertStatus {
     // Opening/writing the clipboard may have stalled. Recheck the deadline and
     // exact destination afterwards, immediately before any synthetic keys.
     if !still_current() { return InsertStatus::CopiedFallback; }
