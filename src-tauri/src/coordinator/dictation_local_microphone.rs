@@ -766,22 +766,22 @@ fn spawn_local_dictation_endpoint(
 
 }
 
-// The Windows clipboard transaction runs separately from the rolling preview.
+// Early phrase verification and editor work run separately from the rolling preview.
 #[derive(Default)]
-struct LocalProvisionalEditorTask {
+struct LocalProvisionalPhraseTask {
     job: Option<tokio::task::JoinHandle<()>>,
 }
 
-impl LocalProvisionalEditorTask {
+impl LocalProvisionalPhraseTask {
     fn is_idle(&self) -> bool {
         self.job.as_ref().is_none_or(tokio::task::JoinHandle::is_finished)
     }
 
-    fn try_begin(&mut self, action: impl FnOnce() + Send + 'static) -> bool {
+    fn try_begin(&mut self, action: impl std::future::Future<Output = ()> + Send + 'static) -> bool {
         if !self.is_idle() {
             return false;
         }
-        self.job = Some(tokio::task::spawn_blocking(action));
+        self.job = Some(tokio::spawn(action));
         true
     }
 }
@@ -790,7 +790,6 @@ async fn try_local_phrase_before_pause(
     inner: &Arc<Inner>, owner: SessionId, capture: &Arc<LocalDictationCapture>,
     source: DictationInputSource, start: u64, end: u64, whole: &str,
     observations: &local_live_phrase::LivePhraseObservations,
-    editor: &mut LocalProvisionalEditorTask,
 ) {
     if !local_editor_target_is_listening(inner, owner) {
         return;
@@ -799,10 +798,16 @@ async fn try_local_phrase_before_pause(
     if pcm.len() != ((end - start) * 32) as usize {
         return;
     }
+    let preview_key = crate::transcript_boundary::content_key(whole);
     let decode = |part: &[u8]| {
         let current = Arc::clone(inner);
+        let capture = Arc::clone(capture);
+        let preview_key = preview_key.clone();
         crate::asr::local::companion_models::transcribe_live(capture.asr.model, part.to_vec(),
-            local_dictation_transcribe_timeout(), move || local_dictation_is_active(&current, owner))
+            local_dictation_transcribe_timeout(), move || {
+                local_dictation_is_active(&current, owner)
+                    && capture.preview_basis.lock().supports(start, &preview_key)
+            })
     };
     for cut in local_live_phrase::live_phrase_candidate_cuts(&pcm) {
         let Ok(CompanionPreview::Decoded(left)) = decode(&pcm[..cut]).await else { return };
@@ -826,9 +831,9 @@ async fn try_local_phrase_before_pause(
         let session = Arc::clone(inner);
         let capture = Arc::clone(capture);
         let end = start + cut as u64 / 32;
-        editor.try_begin(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             append_companion_phrase(&session, owner, &capture, start, end, &prefix, source, false);
-        });
+        }).await;
         return;
     }
 }
@@ -844,7 +849,7 @@ fn spawn_local_dictation_preview(
         let mut previous_text = String::new();
         let mut sealed_preview = LocalPhrasePrefix::default();
         let mut observations = local_live_phrase::LivePhraseObservations::default();
-        let mut provisional_editor = LocalProvisionalEditorTask::default();
+        let mut provisional_phrase = LocalProvisionalPhraseTask::default();
         while local_dictation_is_active(&inner, owner) {
             tokio::time::sleep(Duration::from_millis(120)).await;
             if !local_dictation_is_active(&inner, owner) {
@@ -924,10 +929,15 @@ fn spawn_local_dictation_preview(
                 );
                 previous_text = text;
             }
-            if provisional_editor.is_idle() {
+            if provisional_phrase.is_idle() {
                 if let Some(candidate_source) = candidate_source {
-                    try_local_phrase_before_pause(&inner, owner, &capture, source, audio_start,
-                        end, &candidate_source, &observations, &mut provisional_editor).await;
+                    let session = Arc::clone(&inner);
+                    let capture = Arc::clone(&capture);
+                    let observations = observations.clone();
+                    provisional_phrase.try_begin(async move {
+                        try_local_phrase_before_pause(&session, owner, &capture, source, audio_start,
+                            end, &candidate_source, &observations).await;
+                    });
                 }
             }
         }
@@ -937,7 +947,7 @@ fn spawn_local_dictation_preview(
 #[cfg(test)]
 mod local_microphone_tests {
     #[tokio::test]
-    async fn blocked_provisional_editor_does_not_hold_up_the_next_preview() {
+    async fn blocked_provisional_phrase_does_not_hold_up_the_next_preview() {
         let (old_entered_tx, old_entered) = tokio::sync::oneshot::channel();
         let (old_release, old_release_rx) = tokio::sync::oneshot::channel();
         let (old_preview_tx, mut old_preview) = tokio::sync::oneshot::channel();
@@ -957,19 +967,46 @@ mod local_microphone_tests {
 
         let (new_entered_tx, new_entered) = tokio::sync::oneshot::channel();
         let (new_release, new_release_rx) = tokio::sync::oneshot::channel();
-        let mut pending = LocalProvisionalEditorTask::default();
-        assert!(pending.try_begin(move || {
-            let _ = new_entered_tx.send(());
-            let _ = new_release_rx.blocking_recv();
+        let mut pending = LocalProvisionalPhraseTask::default();
+        assert!(pending.try_begin(async move {
+            tokio::task::spawn_blocking(move || {
+                let _ = new_entered_tx.send(());
+                let _ = new_release_rx.blocking_recv();
+            }).await.unwrap();
         }));
         tokio::time::timeout(Duration::from_secs(3), new_entered).await.unwrap().unwrap();
         assert!(!pending.is_idle());
-        assert!(!pending.try_begin(|| panic!("a second editor transaction must not start")));
+        assert!(!pending.try_begin(async { panic!("a second phrase task must not start") }));
         let next_preview = LocalPreviewBasis { start_ms: 0, key: "第二次正常预览".into() };
         assert!(next_preview.supports(0, "第二次"));
         new_release.send(()).unwrap();
         pending.job.take().unwrap().await.unwrap();
         assert!(pending.is_idle());
+    }
+
+    #[tokio::test]
+    async fn pending_split_verification_leaves_the_next_preview_ready_to_publish() {
+        let (verification_started, started) = tokio::sync::oneshot::channel();
+        let (release_verification, release) = tokio::sync::oneshot::channel();
+        let mut pending = LocalProvisionalPhraseTask::default();
+        assert!(pending.try_begin(async move {
+            verification_started.send(()).unwrap();
+            release.await.unwrap();
+        }));
+        tokio::time::timeout(Duration::from_secs(3), started).await.unwrap().unwrap();
+
+        let mut previous_end = 3_600;
+        let next = super::finish_local_preview_attempt(
+            Ok(super::CompanionPreview::Decoded("能继续显示下一句话".into())),
+            4_480,
+            &mut previous_end,
+        ).unwrap();
+        assert_eq!(previous_end, 4_480);
+        assert_eq!(next.as_deref(), Some("能继续显示下一句话"));
+        assert!(!pending.is_idle());
+        assert!(!pending.try_begin(async { panic!("one verifier per active recording") }));
+        release_verification.send(()).unwrap();
+        pending.job.take().unwrap().await.unwrap();
     }
 
     #[test]

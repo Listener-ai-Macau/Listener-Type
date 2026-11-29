@@ -11,7 +11,7 @@ const GAP_WINDOW_MS: usize = 80;
 const MIN_PREFIX_CHARS: usize = 8;
 const MIN_SUFFIX_CHARS: usize = 4;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct LivePhraseObservations {
     start_ms: u64,
     keys: VecDeque<String>,
