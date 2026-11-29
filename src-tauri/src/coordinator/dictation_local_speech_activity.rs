@@ -22,6 +22,8 @@ mod local_speech_vad {
     use tokio::sync::oneshot;
 
     const SAMPLE_RATE: u64 = 16_000;
+    const PHRASE_QUIET_MS: u64 = 720;
+    const PHRASE_TAIL_MS: u64 = 200;
     // The canonical detector keeps its 250 ms confirmation contract.  This
     // second same-model instance is only an onset barrier: one 512-sample
     // window is enough to publish PendingSpeech while the canonical detector
@@ -59,6 +61,7 @@ mod local_speech_vad {
         job_tx: Option<Sender<VadInput>>,
         queued_pcm_bytes: Arc<AtomicUsize>,
         analysis_generation: Arc<AtomicU64>,
+        confirmed_phrase_cut_ms: Arc<AtomicU64>,
         recovering_overrun: bool,
         evidence_sink: Arc<ParkingMutex<LocalSpeechEvidence>>,
         quality_sink: Arc<ParkingMutex<SpeechSignalTimeline>>,
@@ -87,6 +90,7 @@ mod local_speech_vad {
             let (job_tx, job_rx) = mpsc::channel();
             let queued_pcm_bytes = Arc::new(AtomicUsize::new(0));
             let analysis_generation = Arc::new(AtomicU64::new(1));
+            let confirmed_phrase_cut_ms = Arc::new(AtomicU64::new(0));
             let invalidated = Arc::new(AtomicBool::new(false));
             let spawned = thread::Builder::new()
                 .name("listener-local-vad".to_string())
@@ -96,15 +100,16 @@ mod local_speech_vad {
                     let quality_sink = Arc::clone(&quality_sink);
                     let queued_pcm_bytes = Arc::clone(&queued_pcm_bytes);
                     let analysis_generation = Arc::clone(&analysis_generation);
+                    let confirmed_phrase_cut_ms = Arc::clone(&confirmed_phrase_cut_ms);
                     move || run_vad_worker(job_rx, evidence_sink, quality_sink, invalidated,
-                        queued_pcm_bytes, analysis_generation, native_endpoint)
+                        queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, native_endpoint)
                 });
             if let Err(err) = spawned {
                 log::warn!("[asr] local VAD worker could not start: {err}");
                 invalidated.store(true, Ordering::Release);
                 return Self {
                     job_tx: None,
-                    queued_pcm_bytes, analysis_generation, recovering_overrun: false,
+                    queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, recovering_overrun: false,
                     evidence_sink,
                     quality_sink,
                     invalidated,
@@ -114,7 +119,7 @@ mod local_speech_vad {
             }
             Self {
                 job_tx: Some(job_tx),
-                queued_pcm_bytes, analysis_generation, recovering_overrun: false,
+                queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, recovering_overrun: false,
                 evidence_sink,
                 quality_sink,
                 invalidated,
@@ -128,6 +133,7 @@ mod local_speech_vad {
                 job_tx: None,
                 queued_pcm_bytes: Arc::new(AtomicUsize::new(0)),
                 analysis_generation: Arc::new(AtomicU64::new(1)),
+                confirmed_phrase_cut_ms: Arc::new(AtomicU64::new(0)),
                 recovering_overrun: false,
                 evidence_sink: Arc::new(ParkingMutex::new(LocalSpeechEvidence::default())),
                 quality_sink: Arc::new(ParkingMutex::new(SpeechSignalTimeline::default())),
@@ -135,6 +141,10 @@ mod local_speech_vad {
                 next_input_start_samples: None,
                 permanently_unknown: true,
             }
+        }
+
+        pub(super) fn confirmed_phrase_cut_ms(&self) -> u64 {
+            self.confirmed_phrase_cut_ms.load(Ordering::Acquire)
         }
 
         fn mark_unknown(&mut self, reason: &str) {
@@ -148,6 +158,7 @@ mod local_speech_vad {
             latest.revision = latest.revision.saturating_add(1);
             latest.state = LocalSpeechActivityState::Unknown;
             latest.trailing_non_speech_ms = None;
+            self.confirmed_phrase_cut_ms.store(0, Ordering::Release);
         }
 
         pub(super) fn submit(
@@ -180,6 +191,7 @@ mod local_speech_vad {
                         latest.revision = latest.revision.saturating_add(1);
                         latest.state = LocalSpeechActivityState::Unknown;
                         latest.trailing_non_speech_ms = None;
+                        self.confirmed_phrase_cut_ms.store(0, Ordering::Release);
                         log::warn!("[asr] local VAD analysis overrun; retiring queued generation and awaiting fresh PCM generation={generation} source_end_samples={end_samples}");
                     }
                     return *self.evidence_sink.lock();
@@ -242,6 +254,20 @@ mod local_speech_vad {
         if active_at_end { Some(end_samples) } else { completed_end }
     }
 
+    fn confirmed_phrase_cut(
+        likely_speech: bool,
+        last_speech_end_ms: Option<u64>,
+        analyzed_samples: u64,
+    ) -> Option<u64> {
+        if likely_speech {
+            return None;
+        }
+        let speech_end = last_speech_end_ms?;
+        let analyzed_ms = analyzed_samples / (SAMPLE_RATE / 1_000);
+        (analyzed_ms.saturating_sub(speech_end) >= PHRASE_QUIET_MS)
+            .then(|| speech_end.saturating_add(PHRASE_TAIL_MS))
+    }
+
     fn run_vad_worker(
         job_rx: Receiver<VadInput>,
         evidence_sink: Arc<ParkingMutex<LocalSpeechEvidence>>,
@@ -249,6 +275,7 @@ mod local_speech_vad {
         invalidated: Arc<AtomicBool>,
         queued_pcm_bytes: Arc<AtomicUsize>,
         analysis_generation: Arc<AtomicU64>,
+        confirmed_phrase_cut_ms: Arc<AtomicU64>,
         native_endpoint: bool,
     ) {
         let selected = if native_endpoint {
@@ -315,6 +342,7 @@ mod local_speech_vad {
         let mut processed_samples = 0_u64;
         let mut pending_samples = Vec::<f32>::new();
         let mut last_speech_end_ms: Option<u64> = None;
+        let mut last_confirmed_cut_ms = 0;
         let mut last_possible_speech_end = None;
         let mut pending_speech_start_ms: Option<u64> = None;
         let mut last_reported_state: Option<LocalSpeechActivityState> = None;
@@ -365,6 +393,7 @@ mod local_speech_vad {
                     processed_samples = 0;
                     pending_samples.clear();
                     last_speech_end_ms = None;
+                    last_confirmed_cut_ms = 0;
                     last_possible_speech_end = None;
                     pending_speech_start_ms = None;
                     last_reported_state = None;
@@ -430,6 +459,16 @@ mod local_speech_vad {
                     let analyzed = base_samples.saturating_add(processed_samples);
                     let possible_speech = runtime.detected()
                         || pending_runtime.as_ref().is_some_and(|runtime| runtime.detected());
+                    // A single queued job can span both a complete pause and
+                    // the following onset. Remember the settled audio cut
+                    // separately from the current endpoint state.
+                    if native_endpoint {
+                        if let Some(cut) = confirmed_phrase_cut(
+                            possible_speech, last_speech_end_ms, analyzed,
+                        ) {
+                            last_confirmed_cut_ms = cut;
+                        }
+                    }
                     if possible_speech {
                         unresolved_speech_start.get_or_insert(analyzed.saturating_sub(QUALITY_LOOKBACK_SAMPLES));
                     } else {
@@ -549,6 +588,10 @@ mod local_speech_vad {
                 return;
             }
             if job.generation != analysis_generation.load(Ordering::Acquire) { continue; }
+            confirmed_phrase_cut_ms.store(
+                if invalid { 0 } else { last_confirmed_cut_ms },
+                Ordering::Release,
+            );
             *latest = evidence;
         }
     }
@@ -557,6 +600,14 @@ mod local_speech_vad {
     mod backlog_recovery_tests {
         use super::*;
         use std::time::{Duration, Instant};
+
+        #[test]
+        fn local_editor_pause_requires_the_full_quiet_window_without_pending_speech() {
+            assert_eq!(confirmed_phrase_cut(false, None, 2_700 * 16), None);
+            assert_eq!(confirmed_phrase_cut(false, Some(1_900), 2_619 * 16), None);
+            assert_eq!(confirmed_phrase_cut(true, Some(1_900), 2_620 * 16), None);
+            assert_eq!(confirmed_phrase_cut(false, Some(1_900), 2_620 * 16), Some(2_100));
+        }
 
         #[test]
         #[ignore = "explicit recorded PCM overflow/recovery; no cloud/device/editor"]
@@ -570,12 +621,14 @@ mod local_speech_vad {
             let invalidated = Arc::new(AtomicBool::new(false));
             let queued = Arc::new(AtomicUsize::new(0));
             let generation = Arc::new(AtomicU64::new(1));
+            let confirmed_cut = Arc::new(AtomicU64::new(0));
             // Hold the real consumer until the producer exceeds its audio
             // memory budget. This makes the overflow independent of CPU speed.
             let mut vad = LocalSpeechActivity { job_tx: Some(tx),
                 evidence_sink: Arc::clone(&sink), quality_sink: Arc::clone(&quality),
                 invalidated: Arc::clone(&invalidated), queued_pcm_bytes: Arc::clone(&queued),
-                analysis_generation: Arc::clone(&generation), recovering_overrun: false,
+                analysis_generation: Arc::clone(&generation),
+                confirmed_phrase_cut_ms: Arc::clone(&confirmed_cut), recovering_overrun: false,
                 next_input_start_samples: None, permanently_unknown: false };
             let prefix_bytes = 61_000 * 32;
             for (i, chunk) in pcm[..prefix_bytes].chunks(3_200).enumerate() {
@@ -590,7 +643,8 @@ mod local_speech_vad {
             let worker = thread::spawn({
                 let sink=Arc::clone(&sink);let quality=Arc::clone(&quality);
                 let queued=Arc::clone(&queued);let generation=Arc::clone(&generation);
-                move || run_vad_worker(rx,sink,quality,invalidated,queued,generation,false)
+                let confirmed_cut=Arc::clone(&confirmed_cut);
+                move || run_vad_worker(rx,sink,quality,invalidated,queued,generation,confirmed_cut,false)
             });
             let deadline=Instant::now()+Duration::from_secs(5);
             while queued.load(Ordering::Acquire)!=0 {

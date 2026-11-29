@@ -5,8 +5,6 @@ use crate::asr::volcengine::{LocalSpeechActivityState, LocalSpeechEvidence};
 const LOCAL_PREVIEW_FIRST_AUDIO_MS: u64 = 1_120;
 const LOCAL_PREVIEW_STEP_MS: u64 = 720;
 const LOCAL_PREVIEW_TAIL_MS: u64 = 250;
-const LOCAL_PHRASE_QUIET_MS: u64 = 720;
-const LOCAL_PHRASE_TAIL_MS: u64 = 200;
 const LOCAL_PHRASE_MIN_NEW_AUDIO_MS: u64 = 500;
 const LOCAL_PHRASE_RETRY_DELAY: Duration = Duration::from_millis(240);
 const LOCAL_PHRASE_MAX_RETRY_DELAY: Duration = Duration::from_millis(960);
@@ -210,15 +208,7 @@ async fn request_local_embedded_quiet_stop(
     .await
 }
 
-fn local_phrase_boundary(evidence: LocalSpeechEvidence, delivered_end: u64) -> Option<u64> {
-    if evidence.state != LocalSpeechActivityState::NonSpeech {
-        return None;
-    }
-    let speech_end = evidence.last_detected_speech_end_ms?;
-    if evidence.analyzed_through_ms.saturating_sub(speech_end) < LOCAL_PHRASE_QUIET_MS {
-        return None;
-    }
-    let cut = speech_end.saturating_add(LOCAL_PHRASE_TAIL_MS);
+fn local_phrase_boundary(cut: u64, delivered_end: u64) -> Option<u64> {
     (cut.saturating_sub(delivered_end) >= LOCAL_PHRASE_MIN_NEW_AUDIO_MS).then_some(cut)
 }
 
@@ -311,8 +301,8 @@ fn spawn_companion_phrase_delivery(
                 continue;
             }
             let delivered_end = capture.asr.local_phrase_prefix.lock().await.end_ms;
-            let evidence = *capture.evidence.lock();
-            let boundary = local_phrase_boundary(evidence, delivered_end);
+            let cut = capture.audio.lock().activity.confirmed_phrase_cut_ms();
+            let boundary = local_phrase_boundary(cut, delivered_end);
             let Some(mut phrase) = delivery.next(delivered_end, boundary, Instant::now()) else {
                 continue;
             };
@@ -762,13 +752,7 @@ mod local_microphone_tests {
         use crate::insertion::SessionRangePermission::NotRequested;
 
         let start = Instant::now();
-        let evidence = LocalSpeechEvidence {
-            state: LocalSpeechActivityState::NonSpeech,
-            last_detected_speech_end_ms: Some(1_200),
-            analyzed_through_ms: 2_000,
-            ..LocalSpeechEvidence::default()
-        };
-        let boundary = local_phrase_boundary(evidence, 0);
+        let boundary = local_phrase_boundary(1_400, 0);
         let mut delivery = LocalPhraseDelivery::default();
         let mut phrase = delivery.next(0, boundary, start).expect("first confirmed pause");
         assert_eq!((phrase.start, phrase.end), (0, 1_400));
@@ -1181,26 +1165,12 @@ mod local_microphone_tests {
 
     #[test]
     fn a_confirmed_short_quiet_window_seals_each_local_phrase_once() {
-        let first = LocalSpeechEvidence {
-            state: LocalSpeechActivityState::NonSpeech,
-            analyzed_through_ms: 4_720,
-            last_detected_speech_end_ms: Some(4_000),
-            ..Default::default()
-        };
-        assert_eq!(local_phrase_boundary(first, 0), Some(4_200));
-        assert_eq!(local_phrase_boundary(first, 4_200), None);
-        assert_eq!(local_phrase_boundary(LocalSpeechEvidence {
-            analyzed_through_ms: 4_719, ..first
-        }, 0), None);
-        assert_eq!(local_phrase_boundary(LocalSpeechEvidence {
-            state: LocalSpeechActivityState::PendingSpeech, ..first
-        }, 0), None);
-        let second = LocalSpeechEvidence {
-            analyzed_through_ms: 8_720,
-            last_detected_speech_end_ms: Some(8_000),
-            ..first
-        };
-        assert_eq!(local_phrase_boundary(second, 4_200), Some(8_200));
+        assert_eq!(local_phrase_boundary(0, 0), None);
+        assert_eq!(local_phrase_boundary(4_200, 0), Some(4_200));
+        assert_eq!(local_phrase_boundary(4_200, 4_200), None);
+        assert_eq!(local_phrase_boundary(4_200, 4_400), None);
+        assert_eq!(local_phrase_boundary(4_650, 4_200), None);
+        assert_eq!(local_phrase_boundary(8_200, 4_200), Some(8_200));
     }
 
     #[test]
