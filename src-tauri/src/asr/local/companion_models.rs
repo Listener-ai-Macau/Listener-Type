@@ -144,14 +144,25 @@ pub(crate) async fn prepare_for_selection(kind: CompanionModel) -> Result<(), St
 }
 
 #[cfg(target_os = "windows")]
-fn is_constant_pcm(pcm: &[u8]) -> bool {
+fn is_flat_or_isolated_transient(pcm: &[u8]) -> bool {
+    const FLAT_CONTEXT: usize = SAMPLE_RATE / 10;
+    const MAX_TRANSIENT: usize = 3 * SAMPLE_RATE / 1_000;
+
     if pcm.len() % 2 != 0 {
         return false;
     }
     let mut samples = pcm.chunks_exact(2);
-    let Some(first) = samples.next() else { return false };
-    // A fixed PCM value is an offset. There is no time-varying speech to decode.
-    samples.all(|sample| sample == first)
+    let Some(baseline) = samples.next() else { return false };
+    let Some(first_change) = samples.position(|sample| sample != baseline) else { return true };
+    let leading_flat = first_change + 1;
+    if leading_flat < FLAT_CONTEXT {
+        return false;
+    }
+    // An isolated few-millisecond disturbance in an otherwise fixed signal
+    // has no surrounding voiced audio. Read exact samples so faint speech
+    // remains eligible even if an impulse dwarfs its amplitude.
+    let trailing_flat = samples.rev().take_while(|sample| *sample == baseline).count();
+    trailing_flat >= FLAT_CONTEXT && pcm.len() / 2 - leading_flat - trailing_flat <= MAX_TRANSIENT
 }
 
 // Same quiet-boundary search used by Companion. Every source sample belongs
@@ -236,7 +247,7 @@ fn decode_segments(
         };
         let (segment, rest) = remaining.split_at(end);
         remaining = rest;
-        if is_constant_pcm(segment) {
+        if is_flat_or_isolated_transient(segment) {
             continue;
         }
         let text = decode(segment)?;
@@ -256,7 +267,7 @@ mod windows {
 
     use parking_lot::Mutex;
 
-    use super::{decode_segments, is_constant_pcm, is_empty_local_decode, CompanionModel, CompanionPreview};
+    use super::{decode_segments, is_flat_or_isolated_transient, is_empty_local_decode, CompanionModel, CompanionPreview};
     use crate::asr::local::paraformer::SherpaOfflineRecognizer;
 
     struct LocalModel {
@@ -299,7 +310,7 @@ mod windows {
 
     /// A preview only borrows an already warm and currently available recognizer.
     pub(crate) async fn preview(kind: CompanionModel, pcm: Vec<u8>) -> Result<CompanionPreview, String> {
-        if pcm.is_empty() || is_constant_pcm(&pcm) {
+        if pcm.is_empty() || is_flat_or_isolated_transient(&pcm) {
             return Ok(CompanionPreview::Decoded(String::new()));
         }
         tokio::task::spawn_blocking(move || {
@@ -390,7 +401,7 @@ mod windows {
         if pcm.is_empty() || pcm.len() % 2 != 0 {
             return Err("invalid PCM for local dictation".into());
         }
-        if is_constant_pcm(&pcm) {
+        if is_flat_or_isolated_transient(&pcm) {
             return Ok(if owns_recording() {
                 CompanionPreview::Decoded(String::new())
             } else {
@@ -446,7 +457,7 @@ mod windows {
         if pcm.is_empty() || pcm.len() % 2 != 0 {
             return Err("invalid PCM for local dictation".into());
         }
-        if is_constant_pcm(&pcm) {
+        if is_flat_or_isolated_transient(&pcm) {
             return Ok(String::new());
         }
         let deadline = Instant::now() + timeout;
@@ -547,14 +558,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn companion_constant_pcm_guard_does_not_discard_low_amplitude_voice() {
+    fn companion_flat_pcm_guard_does_not_discard_low_amplitude_voice() {
         let mut pcm = vec![0; SAMPLE_RATE * 2];
-        assert!(is_constant_pcm(&pcm));
+        assert!(is_flat_or_isolated_transient(&pcm));
         pcm[842] = 1;
-        assert!(!is_constant_pcm(&pcm));
-        assert!(!is_constant_pcm(&[]));
-        assert!(!is_constant_pcm(&[0]));
-        assert!(is_constant_pcm(&800_i16.to_le_bytes().repeat(512)));
+        assert!(!is_flat_or_isolated_transient(&pcm));
+        assert!(!is_flat_or_isolated_transient(&[]));
+        assert!(!is_flat_or_isolated_transient(&[0]));
+        assert!(is_flat_or_isolated_transient(&800_i16.to_le_bytes().repeat(512)));
     }
 
     #[test]
