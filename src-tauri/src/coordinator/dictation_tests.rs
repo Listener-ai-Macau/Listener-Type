@@ -22136,7 +22136,7 @@ fn raw_body_consumption_timed_continuation_renders_only_the_unsubmitted_suffix()
         "a transformed display cannot impersonate the native source occurrence");
 }
 
-async fn check_ended_ensure_source_settles_without_cancelling_body(pcm: Vec<u8>, confirm_successor: bool, recognized_body: bool) {
+async fn check_ended_ensure_source_settles_without_cancelling_body(pcm: Vec<u8>, confirm_successor: bool, recognized_body: bool, elapsed_since_ensure: Duration) {
     let coordinator = Coordinator::new();
     let inner = &coordinator.inner;
     let id = new_session_id();
@@ -22148,6 +22148,11 @@ async fn check_ended_ensure_source_settles_without_cancelling_body(pcm: Vec<u8>,
     stream.session.as_mut().unwrap().archive_pcm = Some(pcm.clone());
     stream.embedded_session_id = Some(93);
     stream.arm_owned_capture_ensure(11,93);
+    let requested_at = Instant::now() - elapsed_since_ensure;
+    let ensure = stream.accepted_wake_capture_ensure.as_mut().unwrap();
+    ensure.requested_at = requested_at;
+    ensure.deadline_at = requested_at + super::EMBEDDED_ACCEPTED_WAKE_CAPTURE_REPLACEMENT_TIMEOUT;
+    stream.activation_segment_race_guard = Some((93, requested_at));
     arm_automatic_wake_text_guard(inner,id,"开始录音".into(),900);
     { let mut guard=inner.embedded_audio_automatic_wake_guard.lock();let guard=guard.as_mut().unwrap();guard.body_started=recognized_body;guard.body_started_at=Some(Instant::now()); }
     stream.collector.handle_notification(&build_session_start_notification(93)).unwrap();
@@ -22195,7 +22200,7 @@ async fn check_ended_ensure_source_settles_without_cancelling_body(pcm: Vec<u8>,
 #[tokio::test]
 async fn ended_ensure_transaction_restores_exact_stop_and_never_steals_successor() {
     for (confirmed, recognized) in [(false,true),(true,true),(false,false)] {
-        check_ended_ensure_source_settles_without_cancelling_body(vec![7;6400],confirmed,recognized).await;
+        check_ended_ensure_source_settles_without_cancelling_body(vec![7;6400],confirmed,recognized,Duration::ZERO).await;
     }
 }
 
@@ -22205,13 +22210,28 @@ async fn saved_ensure_timeout_reaches_owned_physical_eof_with_complete_body_arch
     let pcm=denzic_audio_v1_core::read_wav_pcm16le(&std::fs::read(
         std::env::var("LISTENER_ENDED_ENSURE_WAV").unwrap()).unwrap()).unwrap();
     assert_eq!(pcm.len(),192000);
-    check_ended_ensure_source_settles_without_cancelling_body(pcm,false,true).await;
+    check_ended_ensure_source_settles_without_cancelling_body(pcm,false,true,Duration::ZERO).await;
+}
+
+#[tokio::test]
+async fn owned_ensure_holds_the_live_body_when_predecessor_stop_arrives_at_2530_ms() {
+    check_ended_ensure_source_settles_without_cancelling_body(
+        vec![7; 6_400],
+        true,
+        true,
+        Duration::from_millis(2_530),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn retired_ensure_receipt_cannot_create_a_fresh_candidate_or_orphan_pcm() {
-    let coordinator=Coordinator::new();
-    let mut stream=EmbeddedStreamingDictation::background_listener();
+    let coordinator = Coordinator::new();
+    let mut prefs = coordinator.inner.prefs.get();
+    prefs.dictation_input_source = DictationInputSource::EmbeddedBle;
+    prefs.dictation_input_source_user_overridden = true;
+    coordinator.inner.prefs.replace_for_tests(prefs);
+    let mut stream = EmbeddedStreamingDictation::background_listener();
     let marker=crate::embedded_audio::SessionStartOrigin::Unknown(super::embedded_ensure_start_origin_marker(11));
     stream.handle_ble_packet_actor_command(&coordinator.inner,
         StreamingSessionEvent::Started {session_id:94,origin:marker}).await.unwrap();

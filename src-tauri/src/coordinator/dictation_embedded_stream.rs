@@ -865,68 +865,55 @@ impl EmbeddedStreamingDictation {
                     );
                     return Ok(false);
                 }
-                // 2026-08-09 12:46:59 激活竞态：旧唤醒段在 ENSURE 后 0.1s complete，
-                // 只含 1845ms 唤醒词——此时 finalize 必空稿。竞态窗口内且正文未开始
-                // 时，旧段 STOP 视为段 rotation：不 finalize，绑定激活后的新设备段.
-                if !ensure_confirmed_same_segment {
-                    if let Some((pre_segment_id, activated_at)) = self.activation_segment_race_guard
-                    {
-                        if self.session.is_some() && session_id == pre_segment_id {
-                            let body_started = self
-                                .session
-                                .as_ref()
-                                .map(|session| session.session_id)
-                                .is_some_and(|coordinator_session_id| {
-                                    automatic_wake_body_started(inner, coordinator_session_id)
-                                        || current_embedded_audio_partial_preview(inner)
-                                            .as_deref()
-                                            .is_some_and(|text| !text.trim().is_empty())
-                                });
-                            let automatic_stop = matches!(origin,
-                            crate::embedded_audio::SessionStopOrigin::VoiceActivation
-                                | crate::embedded_audio::SessionStopOrigin::VoiceActivationMaxDuration);
-                            if automatic_stop
-                                && !embedded_audio_stop_feedback_latched(inner)
-                                && activated_at.elapsed() <= EMBEDDED_ACTIVATION_SEGMENT_RACE_WINDOW
-                            {
-                                log::info!(
-                                "[coord] pre-activation embedded segment {session_id} stopped {}ms after wake activation origin={origin:?} body_started={body_started}; dictation session stays open for the post-activation segment",
-                                activated_at.elapsed().as_millis()
-                            );
-                                if let Some(coordinator_session_id) =
-                                    self.session.as_ref().map(|session| session.session_id)
-                                {
-                                    if let Some(ensure) = self.accepted_wake_capture_ensure.as_mut()
-                                    {
-                                        ensure.replacement_wait_started_at = Some(Instant::now());
-                                        log::info!(
-                                        "[wake-phrase] accepted wake capture predecessor stopped; awaiting ENSURE continuation marker request_id={} previous_segment_id={} embedded_session_id={session_id}",
-                                        ensure.request_id,
-                                        ensure.previous_segment_id
-                                    );
-                                    }
-                                    mark_embedded_ble_awaiting_post_activation_segment(
-                                        inner,
-                                        coordinator_session_id,
-                                    );
-                                }
-                                self.ended_ensure_predecessor = Some((session_id,
-                                    expected_packet_count, std::mem::take(&mut self.collector)));
-                                self.embedded_session_id = None;
-                                self.pending_stop_expected_packet_count = None;
-                                // This STOP completed only the pre-activation wake
-                                // segment, not the live dictation. `true` tells the
-                                // continuous actor that the whole pipeline is done;
-                                // it then calls submission_result(), sees
-                                // terminal_received=false, and discards the session
-                                // as "尚未收到结束包". Keep the actor pending until the
-                                // post-activation segment arrives.
-                                return Ok(false);
-                            }
-                        }
-                        // 窗口外或正文已开始：正常 finalize，竞态守卫使命结束。
-                        self.activation_segment_race_guard = None;
+                let now = Instant::now();
+                // An owned ENSURE has its own deadline and accepts only the
+                // matching START marker. The older race window is an untagged
+                // fallback; it cannot expire an in-flight owned continuation.
+                let awaiting_successor = match self.accepted_wake_capture_ensure {
+                    Some(ensure) => {
+                        session_id == ensure.previous_segment_id
+                            && ensure.confirmed_segment_id.is_none()
+                            && now < ensure.deadline_at
                     }
+                    None => self.activation_segment_race_guard.is_some_and(|(id, armed_at)| {
+                        session_id == id
+                            && now.saturating_duration_since(armed_at)
+                                <= EMBEDDED_ACTIVATION_SEGMENT_RACE_WINDOW
+                    }),
+                };
+                let automatic_stop = matches!(
+                    origin,
+                    crate::embedded_audio::SessionStopOrigin::VoiceActivation
+                        | crate::embedded_audio::SessionStopOrigin::VoiceActivationMaxDuration
+                );
+                if let Some(logical_owner) = self.session.as_ref().map(|session| session.session_id) {
+                    if awaiting_successor && automatic_stop && !embedded_audio_stop_feedback_latched(inner) {
+                        if let Some(ensure) = self.accepted_wake_capture_ensure.as_mut() {
+                            ensure.replacement_wait_started_at = Some(now);
+                            log::info!(
+                                "[wake-phrase] accepted wake capture predecessor stopped; awaiting ENSURE continuation marker request_id={} previous_segment_id={} embedded_session_id={session_id} remaining_ms={}",
+                                ensure.request_id,
+                                ensure.previous_segment_id,
+                                ensure.deadline_at.saturating_duration_since(now).as_millis(),
+                            );
+                        } else {
+                            log::info!(
+                                "[coord] pre-activation embedded segment {session_id} stopped origin={origin:?}; dictation remains open for its continuation"
+                            );
+                        }
+                        mark_embedded_ble_awaiting_post_activation_segment(inner, logical_owner);
+                        self.ended_ensure_predecessor = Some((
+                            session_id,
+                            expected_packet_count,
+                            std::mem::take(&mut self.collector),
+                        ));
+                        self.embedded_session_id = None;
+                        self.pending_stop_expected_packet_count = None;
+                        return Ok(false);
+                    }
+                }
+                if !ensure_confirmed_same_segment {
+                    self.activation_segment_race_guard = None;
                 }
                 if let Some(session) = self.session.as_ref() {
                     crate::observability::record_embedded_audio_stop(session.session_id);
