@@ -11,12 +11,14 @@ const LOCAL_PREVIEW_TAIL_MS: u64 = 250;
 const LOCAL_PHRASE_MIN_NEW_AUDIO_MS: u64 = 500;
 const LOCAL_PHRASE_RETRY_DELAY: Duration = Duration::from_millis(240);
 const LOCAL_PHRASE_MAX_RETRY_DELAY: Duration = Duration::from_millis(960);
+const LOCAL_PROVISIONAL_RECEIPT_GRACE: Duration = Duration::from_millis(650);
 const LOCAL_EMBEDDED_QUIET_STOP_REASON: &str = "companion_local_quiet";
 
 pub(super) struct LocalDictationCapture {
     asr: Arc<CompanionDictationAsr>,
     audio: Mutex<LocalDictationAudio>,
     evidence: Arc<Mutex<LocalSpeechEvidence>>,
+    provisional_receipt: Mutex<Option<(crate::insertion::PasteReceiptHandle, Instant)>>,
 }
 
 struct LocalDictationAudio {
@@ -42,6 +44,7 @@ impl LocalDictationCapture {
                 sealed: false,
             }),
             evidence,
+            provisional_receipt: Mutex::new(None),
         }
     }
 
@@ -53,12 +56,41 @@ impl LocalDictationCapture {
     }
 
     async fn transcribe(&self, timeout: Duration) -> anyhow::Result<crate::asr::RawTranscript> {
-        self.asr.transcribe(self.seal_audio(), timeout).await
+        let transcript = self.asr.transcribe(self.seal_audio(), timeout).await;
+        // Decoding overlaps readback. A manual STOP close to an early write
+        // can use the remainder of the original editor's receipt budget.
+        let pending = self.provisional_receipt.lock().take();
+        if let Some((receipt, deadline)) = pending {
+            await_local_provisional_receipt(receipt, deadline).await;
+        }
+        transcript
     }
 
     pub(super) fn cancel(&self) {
         self.audio.lock().sealed = true;
+        self.provisional_receipt.lock().take();
         self.asr.cancel();
+    }
+}
+
+async fn await_local_provisional_receipt(
+    mut receipt: crate::insertion::PasteReceiptHandle, deadline: Instant,
+) -> bool {
+    use crate::insertion::{PasteReceiptOutcome, PasteReceiptPoll};
+    loop {
+        match receipt.try_take() {
+            PasteReceiptPoll::Ready(done) => {
+                return matches!(done.outcome, PasteReceiptOutcome::Confirmed(_));
+            }
+            PasteReceiptPoll::Consumed => return false,
+            PasteReceiptPoll::Pending => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return false;
+                }
+                tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
+            }
+        }
     }
 }
 
@@ -581,10 +613,13 @@ fn append_companion_phrase(
         ledger.provisional_local_paste_session = (!sealed).then_some(owner);
         drop(ledger);
         if sealed {
+            capture.provisional_receipt.lock().take();
             prefix.raw_text = raw;
             prefix.end_ms = end;
             let tail_receipt = if inner.prefs.get().owner_activity_only { result.receipt } else { None };
             asr.watch_tail_receipt(start, end, &prefix.raw_text, Arc::clone(&capture.evidence), tail_receipt);
+        } else if let Some(receipt) = result.receipt {
+            *capture.provisional_receipt.lock() = Some((receipt, Instant::now() + LOCAL_PROVISIONAL_RECEIPT_GRACE));
         }
         log::info!("[local-dictation] phrase appended session_id={owner} audio_end_ms={end} sealed={sealed} chars={} status={:?} source={source:?}",
             delta.chars().count(), result.status);
@@ -792,6 +827,24 @@ fn spawn_local_dictation_preview(
 
 #[cfg(test)]
 mod local_microphone_tests {
+    #[tokio::test]
+    async fn pending_early_receipt_allows_finalization_to_wait_only_until_its_deadline() {
+        use crate::insertion::{pending_receipt_handle_for_test, PasteReceiptCompletion,
+            PasteReceiptOutcome, PasteReceiptProof};
+        let (receipt, _sender) = pending_receipt_handle_for_test(701);
+        assert!(!await_local_provisional_receipt(receipt, Instant::now()).await);
+
+        let (receipt, sender) = pending_receipt_handle_for_test(702);
+        let ticket = receipt.ticket();
+        let readback = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            sender.send(PasteReceiptCompletion { ticket, observed_at: Instant::now(),
+                outcome: PasteReceiptOutcome::Confirmed(PasteReceiptProof::WholePayloadDocument) }).unwrap();
+        });
+        assert!(await_local_provisional_receipt(receipt, Instant::now() + Duration::from_secs(1)).await);
+        readback.await.unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled VAD and neutral PCM fixture"]
     async fn local_final_audio_drains_the_real_vad_without_losing_a_spoken_i() {
