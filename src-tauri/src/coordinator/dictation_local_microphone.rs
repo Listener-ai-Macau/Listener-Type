@@ -603,7 +603,7 @@ fn append_companion_phrase(
         &delta, shortcut, crate::insertion::SessionPasteScope {
             session_id: owner, previous_body: before, replace: false,
             require_owned_append: false,
-        }, origin, move || local_editor_target_is_listening(&guard, owner),
+        }, origin, !sealed, move || local_editor_target_is_listening(&guard, owner),
     );
     if matches!(result.status, InsertStatus::PasteSent | InsertStatus::Inserted) {
         pause_early_delivery_confirm(inner, owner);

@@ -1435,7 +1435,8 @@ pub struct UserPreferences {
     /// 默认 300（5 分钟）：兼顾连续听写不重加载、长时间不用释放 1.2GB+ RAM。
     #[serde(default = "default_local_asr_keep_loaded_secs")]
     pub local_asr_keep_loaded_secs: u32,
-    /// Windows Paraformer model idle retention preference.
+    /// Idle retention for Windows local punctuation (legacy preference key).
+    /// The selected dictation recognizer stays resident until its provider changes.
     #[serde(default = "default_local_asr_keep_loaded_secs")]
     pub local_dictation_keep_loaded_secs: u32,
     /// Auto-update 渠道偏好。当前固定为 stable，保留字段用于兼容旧配置。

@@ -146,6 +146,7 @@ struct RevisableDispatchGuard {
     /// Rechecked in the worker so a queued draft cannot paste after STOP.
     current: Box<dyn Fn() -> bool + Send>,
     origin: ClipboardTicket,
+    require_exact_range: bool,
 }
 
 enum Command {
@@ -400,10 +401,11 @@ pub(crate) fn guarded_local_append_with_receipt(
     shortcut: PasteShortcut,
     scope: SessionPasteScope,
     origin: ClipboardTicket,
+    require_exact_range: bool,
     current: impl Fn() -> bool + Send + 'static,
 ) -> PasteSubmission {
     let (reply, result) = mpsc::channel();
-    let guard = RevisableDispatchGuard { current: Box::new(current), origin };
+    let guard = RevisableDispatchGuard { current: Box::new(current), origin, require_exact_range };
     if WORKER.send(Command::GuardedLocalAppend(text.into(), shortcut, scope, guard, reply)).is_err() {
         return PasteSubmission { status: InsertStatus::Failed, receipt: None,
             range_permission: SessionRangePermission::Revoked };
@@ -862,6 +864,10 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 let _ = reply.send(result);
             }
             Some(Command::Paste(text, restore, shortcut, expected, scope, reply)) => {
+                // Preliminary local text can need correction at STOP. Before
+                // appending it, obtain the same range evidence as a revision.
+                let exact_range = revisable || revisable_guard.as_ref()
+                    .is_some_and(|guard| guard.require_exact_range);
                 let rejected = || PasteResult { status: InsertStatus::DeferredNoTarget,
                     terminal_decision: None, receipt: None, range_permission: SessionRangePermission::NotRequested };
                 if explicit_target.as_ref().is_some_and(|guard| !guard.current(*OWNER.lock())) {
@@ -996,7 +1002,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 }
                 let mut range_permission = SessionRangePermission::NotRequested;
                 let mut range_facts = [None; 4];
-                if revisable {
+                if exact_range {
                     let identity = paste_receipt.as_ref().and_then(|prior|
                         prior.reader.as_ref().zip(reader.as_ref()).and_then(|(old,new)| old.same_target_observation(new).ok()));
                     let revoked = scope.as_ref().is_some_and(|scope| !scope.previous_body.is_empty()
@@ -1013,7 +1019,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     range_permission = revisable_permission(scope.as_ref().is_some_and(|s| !s.previous_body.is_empty()),
                         chain, revoked, range_facts);
                 }
-                if revisable && (text.is_empty() || range_permission != SessionRangePermission::Owned
+                if exact_range && (text.is_empty() || range_permission != SessionRangePermission::Owned
                     || focus != crate::selection::FocusedInputState::Editable) {
                     log::info!("[insertion] revisable acquisition deferred session_id={:?} permission={range_permission:?} focus={focus:?} current={:?} stable={:?} selection_ok={:?} caret_at_end={:?}",
                         scope.as_ref().map(|scope| scope.session_id),
@@ -1022,7 +1028,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                         terminal_decision: None, receipt: None, range_permission });
                     continue;
                 }
-                if revisable {
+                if exact_range {
                     let agrees = reader.as_ref().zip(before.as_ref())
                         .and_then(|(r, (document, _))| r.revisable_document_agrees(document).ok());
                     if agrees != Some(true) {
@@ -1083,11 +1089,11 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 }
                 let session_body = scope.as_ref().filter(|_| chain).map(|s| (s.session_id,
                     if s.replace { text.clone() } else { format!("{}{text}", s.previous_body) }));
-                let strict_session_edit = revisable || scope.as_ref().is_some_and(|s| s.replace);
+                let strict_session_edit = exact_range || scope.as_ref().is_some_and(|s| s.replace);
                 let expected_session_document = session_body.as_ref().and_then(|_| {
                     reader.as_ref()?.expected_document_after_paste(before.as_ref()?, payload).ok()
                 });
-                if revisable && (payload.is_empty() || expected_session_document.is_none()) {
+                if exact_range && (payload.is_empty() || expected_session_document.is_none()) {
                     let _ = reply.send(PasteResult { status: InsertStatus::DeferredNoTarget,
                         terminal_decision: None, receipt: None, range_permission: SessionRangePermission::Unobserved });
                     continue;
@@ -1122,7 +1128,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                         continue;
                     }
                 }
-                if revisable {
+                if exact_range {
                     let current = reader.as_ref().and_then(|r| r.current_observation().ok());
                     let fresh = reader.as_ref().map(|r| r.before());
                     let unchanged = fresh.as_ref().and_then(|r| r.as_ref().ok()).zip(before.as_ref()).map(|(new,old)| new == old);
@@ -1910,7 +1916,7 @@ mod tests {
                 replace: false,
                 require_owned_append: false,
             },
-            RevisableDispatchGuard { origin, current: Box::new(|| false) },
+            RevisableDispatchGuard { origin, current: Box::new(|| false), require_exact_range: false },
             reply,
         )).unwrap();
         let outcome = result.recv_timeout(Duration::from_secs(2)).unwrap();

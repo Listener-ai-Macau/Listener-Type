@@ -4879,7 +4879,7 @@ fn local_dictation_uses_its_own_keep_loaded_preference() {
     prefs.local_dictation_keep_loaded_secs = 7;
     coordinator.inner.prefs.set(prefs).unwrap();
 
-    assert_eq!(local_dictation_keep_loaded_secs(&coordinator.inner), 7);
+    assert_eq!(local_punctuation_keep_loaded_secs(&coordinator.inner), 7);
 }
 
 #[cfg(target_os = "windows")]

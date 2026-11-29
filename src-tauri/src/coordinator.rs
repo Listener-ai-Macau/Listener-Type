@@ -1441,7 +1441,6 @@ impl Coordinator {
     pub fn preload_windows_local_asr_in_background(self: &Arc<Self>, reason: &'static str) {
         #[cfg(target_os = "windows")]
         {
-            start_companion_models_idle_reaper(&self.inner);
             let inner = Arc::clone(&self.inner);
             tauri::async_runtime::spawn(async move {
                 // Local confirmation helper is needed for automatic wake whether or not
@@ -3573,34 +3572,7 @@ fn schedule_local_asr_release(inner: &Arc<Inner>) {
 }
 
 #[cfg(target_os = "windows")]
-fn start_companion_models_idle_reaper(inner: &Arc<Inner>) {
-    const MAX_IDLE_SECS: u32 = 120;
-    const CHECK_INTERVAL: Duration = Duration::from_secs(10);
-
-    let coordinator = Arc::downgrade(inner);
-    tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(CHECK_INTERVAL).await;
-            let Some(inner) = coordinator.upgrade() else {
-                break;
-            };
-            let limit = Duration::from_secs(
-                local_dictation_keep_loaded_secs(&inner).min(MAX_IDLE_SECS).into(),
-            );
-            // Check the phase under the model lock, immediately before dropping it.
-            if crate::asr::local::companion_models::release_if_idle(limit, move || {
-                inner.state.lock().phase == SessionPhase::Idle
-            })
-            .await
-            {
-                log::info!("[companion-paraformer] released idle dictation model");
-            }
-        }
-    });
-}
-
-#[cfg(target_os = "windows")]
-fn local_dictation_keep_loaded_secs(inner: &Arc<Inner>) -> u32 {
+fn local_punctuation_keep_loaded_secs(inner: &Arc<Inner>) -> u32 {
     inner.prefs.get().local_dictation_keep_loaded_secs
 }
 
@@ -3611,7 +3583,7 @@ fn local_dictation_session_is_current(inner: &Arc<Inner>, session_id: SessionId)
 
 #[cfg(target_os = "windows")]
 fn schedule_local_punctuation_release(inner: &Arc<Inner>, session_id: SessionId) {
-    let keep_secs = local_dictation_keep_loaded_secs(inner);
+    let keep_secs = local_punctuation_keep_loaded_secs(inner);
     let inner = Arc::clone(inner);
     tauri::async_runtime::spawn(async move {
         if keep_secs > 0 {

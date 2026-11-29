@@ -256,13 +256,6 @@ mod windows {
     struct LocalModel {
         kind: CompanionModel,
         runtime: SherpaOfflineRecognizer,
-        last_used: Instant,
-    }
-
-    impl LocalModel {
-        fn is_idle(&self, limit: Duration) -> bool {
-            self.last_used.elapsed() >= limit
-        }
     }
 
     // Sherpa's recognizer and streams are used serially under MODEL with the
@@ -274,8 +267,8 @@ mod windows {
     fn with_model<T>(kind: CompanionModel, run: impl FnOnce(&SherpaOfflineRecognizer) -> Result<T, String>) -> Result<T, String> {
         let mut slot = MODEL.lock();
         if slot.as_ref().is_some_and(|model| model.kind != kind) {
-            // Keep at most one dictation recognizer resident. The recording
-            // pins its chosen kind, even if settings change after it starts.
+            // Retain only the selected recognizer. A pause in usage must not
+            // put model construction on the next user's recording path.
             drop(slot.take());
         }
         if slot.is_none() {
@@ -286,14 +279,11 @@ mod windows {
             *slot = Some(LocalModel {
                 kind,
                 runtime: model,
-                last_used: Instant::now(),
             });
             log::info!("[local-dictation] verified CPU model ready provider={}", kind.provider_id());
         }
-        let model = slot.as_mut().expect("local model initialized");
-        let result = run(&model.runtime);
-        model.last_used = Instant::now();
-        result
+        let model = slot.as_ref().expect("local model initialized");
+        run(&model.runtime)
     }
 
     pub(crate) async fn prepare(kind: CompanionModel) -> Result<(), String> {
@@ -307,8 +297,8 @@ mod windows {
             return Ok(CompanionPreview::Decoded(String::new()));
         }
         tokio::task::spawn_blocking(move || {
-            let Some(mut slot) = MODEL.try_lock() else { return Ok(CompanionPreview::Deferred); };
-            let Some(model) = slot.as_mut().filter(|model| model.kind == kind) else {
+            let Some(slot) = MODEL.try_lock() else { return Ok(CompanionPreview::Deferred); };
+            let Some(model) = slot.as_ref().filter(|model| model.kind == kind) else {
                 return Ok(CompanionPreview::Deferred);
             };
             let result = if kind == CompanionModel::SenseVoice {
@@ -317,7 +307,6 @@ mod windows {
             } else {
                 model.runtime.decode_companion_dictation(&pcm)
             };
-            model.last_used = Instant::now();
             result.map(|text| CompanionPreview::Decoded(
                 if is_empty_local_decode(&text) { String::new() } else { text }
             ))
@@ -397,17 +386,16 @@ mod windows {
         }
         let deadline = Instant::now() + timeout;
         let decode = tokio::task::spawn_blocking(move || {
-            let Some(mut slot) = MODEL.try_lock() else {
+            let Some(slot) = MODEL.try_lock() else {
                 return Ok(CompanionPreview::Deferred);
             };
-            let Some(model) = slot.as_mut().filter(|model| model.kind == kind) else {
+            let Some(model) = slot.as_ref().filter(|model| model.kind == kind) else {
                 return Ok(CompanionPreview::Deferred);
             };
             if !owns_recording() {
                 return Ok(CompanionPreview::Deferred);
             }
             let text = decode_transcript(kind, &pcm, deadline, &model.runtime, "live");
-            model.last_used = Instant::now();
             text.map(CompanionPreview::Decoded)
         });
         tokio::time::timeout(timeout, decode)
@@ -492,7 +480,7 @@ mod windows {
                 started.elapsed().as_millis(), result.tokens.len(), result.timestamps[0],
                 result.timestamps.last().unwrap());
         }
-        assert!(release_if_idle(Duration::ZERO, || true).await);
+        release().await;
         assert!(MODEL.lock().is_none());
     }
 
@@ -533,32 +521,10 @@ mod windows {
         let _ = tokio::task::spawn_blocking(|| drop(MODEL.lock().take())).await;
     }
 
-    pub(crate) async fn release_if_idle(
-        limit: Duration,
-        can_release: impl FnOnce() -> bool + Send + 'static,
-    ) -> bool {
-        // Avoid dispatching work when the cache is empty, busy, or still warm.
-        if !MODEL
-            .try_lock()
-            .is_some_and(|slot| slot.as_ref().is_some_and(|model| model.is_idle(limit)))
-        {
-            return false;
-        }
-        tokio::task::spawn_blocking(move || {
-            let mut slot = MODEL.lock();
-            if !slot.as_ref().is_some_and(|model| model.is_idle(limit)) || !can_release() {
-                return false;
-            }
-            drop(slot.take());
-            true
-        })
-        .await
-        .unwrap_or(false)
-    }
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{prepare, preview, release, release_if_idle, transcribe, transcribe_live};
+pub(crate) use windows::{prepare, preview, release, transcribe, transcribe_live};
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
