@@ -177,6 +177,10 @@ fn target_speaker_inactive_stop_reason(timeout_ms: u64) -> &'static str {
 const EMBEDDED_AUTOMATIC_BODY_INITIAL_WAIT_MS: u64 = 8_000;
 const EMBEDDED_TERMINAL_WAKE_CONTINUATION_TTL: Duration = Duration::from_secs(6);
 const EMBEDDED_ACCEPTED_WAKE_CAPTURE_REPLACEMENT_TIMEOUT: Duration = Duration::from_secs(3);
+// Only verified predecessor PCM can bridge a drain beyond the initial wait.
+// Firmware still has to prove the exact request and retained source boundary.
+const EMBEDDED_WAKE_DRAIN_PROGRESS_GRACE: Duration = Duration::from_millis(1_200);
+const EMBEDDED_WAKE_SOURCE_HARD_LIMIT: Duration = Duration::from_secs(5);
 // Firmware uses the high bit of SessionStartOrigin to carry the low 15 bits
 // of the accepted ENSURE request id.  This is a transport receipt, not a
 // wake/speaker decision; a continuation is admitted only when this marker

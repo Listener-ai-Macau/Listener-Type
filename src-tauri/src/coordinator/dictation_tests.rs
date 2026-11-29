@@ -17546,6 +17546,42 @@ async fn activation_segment_race_rebinds_post_activation_segment_instead_of_fina
     }
 }
 
+#[test]
+fn owned_wake_drain_progress_preserves_only_the_original_request() {
+    use super::{AcceptedWakeCaptureEnsure, EMBEDDED_ACCEPTED_WAKE_CAPTURE_REPLACEMENT_TIMEOUT,
+        EMBEDDED_WAKE_SOURCE_HARD_LIMIT};
+
+    let requested_at = Instant::now();
+    let initial_deadline = requested_at + EMBEDDED_ACCEPTED_WAKE_CAPTURE_REPLACEMENT_TIMEOUT;
+    let make_ensure = || AcceptedWakeCaptureEnsure {
+        request_id: 0x6b0c2106,
+        previous_segment_id: 0xe5cb00ae,
+        requested_at,
+        deadline_at: initial_deadline,
+        replacement_wait_started_at: None,
+        confirmed_segment_id: None,
+    };
+    let mut ensure = make_ensure();
+    ensure.note_predecessor_pcm(ensure.previous_segment_id + 1, requested_at + Duration::from_millis(2_950));
+    assert_eq!(ensure.deadline_at, initial_deadline);
+
+    let mut expired = make_ensure();
+    expired.note_predecessor_pcm(expired.previous_segment_id, requested_at + Duration::from_millis(3_040));
+    assert_eq!(expired.deadline_at, initial_deadline);
+
+    ensure.note_predecessor_pcm(ensure.previous_segment_id, requested_at + Duration::from_millis(2_950));
+    let observed_terminal = requested_at + Duration::from_millis(3_750);
+    assert!(observed_terminal < ensure.deadline_at);
+    ensure.note_predecessor_pcm(ensure.previous_segment_id, observed_terminal);
+    ensure.note_predecessor_pcm(ensure.previous_segment_id, requested_at + Duration::from_millis(4_900));
+    assert_eq!(ensure.deadline_at, requested_at + EMBEDDED_WAKE_SOURCE_HARD_LIMIT);
+
+    let mut confirmed = make_ensure();
+    confirmed.confirmed_segment_id = Some(confirmed.previous_segment_id);
+    confirmed.note_predecessor_pcm(confirmed.previous_segment_id, requested_at + Duration::from_millis(2_950));
+    assert_eq!(confirmed.deadline_at, initial_deadline);
+}
+
 #[tokio::test]
 async fn accepted_wake_ensure_pending_owner_holds_untagged_events_until_confirmation() {
     for origin in [

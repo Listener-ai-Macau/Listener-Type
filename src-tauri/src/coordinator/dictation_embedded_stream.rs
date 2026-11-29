@@ -438,6 +438,18 @@ impl EmbeddedStreamingDictation {
                     return Ok(false);
                 }
                 let chunk_session_id = chunk.session_id;
+                let from_owned_predecessor = self.session.is_some()
+                    && (self.embedded_session_id == Some(chunk_session_id)
+                        || self.awaiting_ended_predecessor_pcm(chunk_session_id));
+                let new_wire_pcm = !chunk.pcm.is_empty() && chunk.metadata.is_some_and(|metadata| {
+                    metadata.packet_disposition == crate::embedded_audio::StreamingPcmChunkDisposition::New
+                        && !metadata.metadata_incomplete
+                });
+                if from_owned_predecessor && new_wire_pcm {
+                    if let Some(ensure) = self.accepted_wake_capture_ensure.as_mut() {
+                        ensure.note_predecessor_pcm(chunk_session_id, Instant::now());
+                    }
+                }
                 if self.awaiting_owned_capture_continuation(chunk_session_id) {
                     if chunk.packet_sequence < 3 {
                         log::info!(

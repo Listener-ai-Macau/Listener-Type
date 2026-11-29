@@ -4659,6 +4659,22 @@ struct AcceptedWakeCaptureEnsure {
     confirmed_segment_id: Option<u32>,
 }
 
+impl AcceptedWakeCaptureEnsure {
+    fn note_predecessor_pcm(&mut self, source_id: u32, observed_at: Instant) {
+        if self.previous_segment_id != source_id
+            || self.confirmed_segment_id.is_some()
+            || observed_at >= self.deadline_at
+        {
+            return;
+        }
+
+        let hard_deadline = self.requested_at + EMBEDDED_WAKE_SOURCE_HARD_LIMIT;
+        self.deadline_at = self.deadline_at.max(
+            (observed_at + EMBEDDED_WAKE_DRAIN_PROGRESS_GRACE).min(hard_deadline),
+        );
+    }
+}
+
 struct EmbeddedStreamingDictation {
     collector: crate::embedded_audio::StreamingSessionCollector,
     /// An actual owned STOP may await a tagged continuation. Keep its completed
