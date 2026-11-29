@@ -542,6 +542,7 @@ fn update_embedded_audio_visual_preview(
     inner: &Arc<Inner>,
     session_id: SessionId,
     text: String,
+    on_visible: impl FnOnce(),
 ) -> bool {
     let preview = filter_dictation_visual_preview_text(inner, session_id, &text);
     if preview.is_empty() {
@@ -560,7 +561,11 @@ fn update_embedded_audio_visual_preview(
             else {
                 return false;
             };
-            emit_embedded_audio_partial_preview_if_active(inner, session_id, provider_preview)
+            let emitted = emit_embedded_audio_partial_preview_if_active(inner, session_id, provider_preview);
+            if emitted {
+                on_visible();
+            }
+            emitted
         },
     )
 }

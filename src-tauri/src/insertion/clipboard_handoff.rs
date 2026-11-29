@@ -142,9 +142,12 @@ pub(crate) enum SessionRangePermission {
     Revoked,
 }
 
+type PasteReceiptObserver = Box<dyn FnOnce(PasteReceiptCompletion) + Send>;
+
 struct RevisableDispatchGuard {
     /// Rechecked in the worker so a queued draft cannot paste after STOP.
     current: Box<dyn Fn() -> bool + Send>,
+    on_receipt: Option<PasteReceiptObserver>,
     origin: ClipboardTicket,
     require_exact_range: bool,
 }
@@ -403,9 +406,13 @@ pub(crate) fn guarded_local_append_with_receipt(
     origin: ClipboardTicket,
     require_exact_range: bool,
     current: impl Fn() -> bool + Send + 'static,
+    on_receipt: impl FnOnce(PasteReceiptCompletion) + Send + 'static,
 ) -> PasteSubmission {
     let (reply, result) = mpsc::channel();
-    let guard = RevisableDispatchGuard { current: Box::new(current), origin, require_exact_range };
+    let guard = RevisableDispatchGuard {
+        current: Box::new(current), origin, require_exact_range,
+        on_receipt: Some(Box::new(on_receipt)),
+    };
     if WORKER.send(Command::GuardedLocalAppend(text.into(), shortcut, scope, guard, reply)).is_err() {
         return PasteSubmission { status: InsertStatus::Failed, receipt: None,
             range_permission: SessionRangePermission::Revoked };
@@ -491,6 +498,7 @@ struct PasteReceipt {
     dispatched_at: Instant,
     observation: PasteObservation,
     completion: Option<Sender<PasteReceiptCompletion>>,
+    on_receipt: Option<PasteReceiptObserver>,
     // Kept only until the next paste/final retention, on this worker thread.
     // This is an editor ownership witness, never an ASR/speaker permission.
     session_body: Option<(uuid::Uuid, String)>,
@@ -550,12 +558,12 @@ impl PasteReceipt {
     }
 
     fn complete(&mut self, observed_at: Instant, outcome: PasteReceiptOutcome) {
+        let receipt = PasteReceiptCompletion { ticket: self.ticket(), observed_at, outcome };
+        if let Some(observer) = self.on_receipt.take() {
+            observer(receipt);
+        }
         if let Some(sender) = self.completion.take() {
-            let _ = sender.send(PasteReceiptCompletion {
-                ticket: self.ticket(),
-                observed_at,
-                outcome,
-            });
+            let _ = sender.send(receipt);
         }
     }
 
@@ -1348,6 +1356,9 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     dispatched_at,
                     observation: PasteObservation::default(),
                     completion,
+                    on_receipt: if dispatched {
+                        revisable_guard.as_mut().and_then(|guard| guard.on_receipt.take())
+                    } else { None },
                     session_body,
                     observed_document: None,
                     expected_session_document,
@@ -1966,7 +1977,9 @@ mod tests {
                 replace: false,
                 require_owned_append: false,
             },
-            RevisableDispatchGuard { origin, current: Box::new(|| false), require_exact_range: false },
+            RevisableDispatchGuard {
+                origin, current: Box::new(|| false), require_exact_range: false, on_receipt: None,
+            },
             reply,
         )).unwrap();
         let outcome = result.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -2025,7 +2038,7 @@ mod tests {
                 last_value_probe: None,
                 dispatched_at,
                 observation: PasteObservation::default(),
-                completion: Some(completion), session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, staged_selection: None, dispatch_session: None,
+                completion: Some(completion), on_receipt: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, staged_selection: None, dispatch_session: None,
                 dispatched: false,
                 #[cfg(target_os = "windows")]
                 append_caret: None,
@@ -2147,6 +2160,21 @@ mod tests {
         assert!(receipt.session_body.is_none());
         assert!(receipt.observed_document.is_none());
         assert!(receipt.observation.consumed);
+    }
+
+    #[test]
+    fn editor_completion_observer_and_receipt_handle_receive_the_same_outcome_once() {
+        let (mut receipt, mut handle) = pending_receipt(74, Instant::now());
+        let (notices, output) = mpsc::channel();
+        receipt.on_receipt = Some(Box::new(move |completion| notices.send(completion).unwrap()));
+        let now = Instant::now();
+        receipt.complete(now, PasteReceiptOutcome::Confirmed(PasteReceiptProof::ExactEdit));
+        receipt.complete(now, PasteReceiptOutcome::Superseded);
+        let notified = output.try_recv().unwrap();
+        assert_eq!(handle.try_take(), PasteReceiptPoll::Ready(notified));
+        assert!(output.try_recv().is_err());
+        assert_eq!(notified.observed_at, now);
+        assert_eq!(notified.outcome, PasteReceiptOutcome::Confirmed(PasteReceiptProof::ExactEdit));
     }
 
     #[test]
@@ -2328,7 +2356,7 @@ mod tests {
                 last_value_probe: None,
                 dispatched_at: Instant::now(),
                 observation: PasteObservation::default(),
-                completion: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, staged_selection: None, dispatch_session: None,
+                completion: None, on_receipt: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, staged_selection: None, dispatch_session: None,
                 dispatched: false,
                 #[cfg(target_os = "windows")]
                 append_caret: None,

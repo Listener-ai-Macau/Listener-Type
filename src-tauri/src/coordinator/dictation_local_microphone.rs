@@ -19,6 +19,33 @@ pub(super) struct LocalDictationCapture {
     audio: Mutex<LocalDictationAudio>,
     evidence: Arc<Mutex<LocalSpeechEvidence>>,
     provisional_receipt: Mutex<Option<(crate::insertion::PasteReceiptHandle, Instant)>>,
+    endpoint: Mutex<LocalDictationEndpoint>,
+}
+
+#[derive(Default)]
+struct LocalDictationEndpoint {
+    editor: crate::personal_vad::PresenceEndpoint,
+    submission: u64,
+    last_preview: Option<Instant>,
+}
+
+impl LocalDictationEndpoint {
+    fn begin_editor_submission(&mut self, end_ms: u64) -> u64 {
+        self.submission = self.submission.wrapping_add(1);
+        self.editor.note_submission(Instant::now(), Some(end_ms), true);
+        self.submission
+    }
+
+    fn finish_editor_submission(&mut self, submission: u64, end_ms: u64, confirmed_at: Option<Instant>) {
+        if submission != self.submission {
+            return;
+        }
+        if let Some(at) = confirmed_at {
+            self.editor.confirm_delivery(at, Some(end_ms));
+        } else {
+            self.editor.settle_unconfirmed_delivery(Some(end_ms));
+        }
+    }
 }
 
 struct LocalDictationAudio {
@@ -45,6 +72,7 @@ impl LocalDictationCapture {
             }),
             evidence,
             provisional_receipt: Mutex::new(None),
+            endpoint: Mutex::new(LocalDictationEndpoint::default()),
         }
     }
 
@@ -183,6 +211,7 @@ fn local_dictation_is_active(inner: &Arc<Inner>, owner: SessionId) -> bool {
 }
 
 fn local_dictation_stop_due(
+    endpoint: &LocalDictationEndpoint,
     observation: &LocalVadStopObservation,
     captured_ms: u64,
     now: Instant,
@@ -192,13 +221,10 @@ fn local_dictation_stop_due(
     } else {
         EMBEDDED_AUTOMATIC_WAKE_NO_BODY_END_TIMEOUT_MS
     };
-    observation.confirmed_silence().is_some_and(|silence| {
-        crate::personal_vad::PresenceEndpoint::default().due_on_confirmed_silence(
-            silence,
-            captured_ms,
-            now,
-            quiet_ms,
-        )
+    endpoint.last_preview.is_none_or(|visible| {
+        now.saturating_duration_since(visible) >= Duration::from_millis(quiet_ms)
+    }) && observation.confirmed_silence().is_some_and(|silence| {
+        endpoint.editor.due_on_confirmed_silence(silence, captured_ms, now, quiet_ms)
     })
 }
 
@@ -215,12 +241,21 @@ fn claim_local_quiet_stop<T>(
     let no_speech = evidence.activity_epoch == 0 && evidence.last_detected_speech_end_ms.is_none();
     let tail_analyzed = audio.captured_samples.saturating_sub(evidence.analyzed_through_samples)
         <= 2 * crate::speech_vad_windows::VAD_WINDOW_SAMPLES as u64;
-    if audio.sealed || !local_dictation_stop_due(observation, audio.captured_samples / 16, now)
+    let endpoint = capture.endpoint.lock();
+    if audio.sealed || !local_dictation_stop_due(&endpoint, observation, audio.captured_samples / 16, now)
         || (no_speech && !tail_analyzed)
     {
         return None;
     }
-    claim()
+    let claimed = claim()?;
+    if let Some(silence) = observation.confirmed_silence() {
+        log::info!(
+            "[local-dictation] quiet stop evidence captured_samples={} analyzed_ms={} quiet_since_ms={} last_preview_ms={:?}",
+            audio.captured_samples, silence.analyzed_end_ms, silence.silence_since_ms,
+            endpoint.last_preview.map(|at| now.saturating_duration_since(at).as_millis()),
+        );
+    }
+    Some(claimed)
 }
 
 async fn request_local_embedded_quiet_stop(
@@ -533,7 +568,7 @@ fn admit_local_device_phrase(
 }
 
 fn append_companion_phrase(
-    inner: &Arc<Inner>, owner: SessionId, capture: &LocalDictationCapture,
+    inner: &Arc<Inner>, owner: SessionId, capture: &Arc<LocalDictationCapture>,
     start: u64, end: u64, phrase: &str, source: DictationInputSource, sealed: bool,
 ) -> LocalPhraseDispatch {
     use crate::asr::local::companion_provider::join_local_phrases;
@@ -599,12 +634,25 @@ fn append_companion_phrase(
     pause_early_delivery_reserve(inner, owner, display.clone(), key.clone(), key);
     let guard = Arc::clone(inner);
     let shortcut = inner.prefs.get().paste_shortcut;
+    let submission = capture.endpoint.lock().begin_editor_submission(end);
+    let weak_capture = Arc::downgrade(capture);
     let result = crate::insertion::guarded_local_append_with_receipt(
         &delta, shortcut, crate::insertion::SessionPasteScope {
             session_id: owner, previous_body: before, replace: false,
             require_owned_append: false,
         }, origin, !sealed, move || local_editor_target_is_listening(&guard, owner),
+        move |receipt| {
+            use crate::insertion::PasteReceiptOutcome;
+            if let Some(capture) = weak_capture.upgrade() {
+                let confirmed_at = matches!(receipt.outcome, PasteReceiptOutcome::Confirmed(_))
+                    .then_some(receipt.observed_at);
+                capture.endpoint.lock().finish_editor_submission(submission, end, confirmed_at);
+            }
+        },
     );
+    if result.receipt.is_none() {
+        capture.endpoint.lock().finish_editor_submission(submission, end, None);
+    }
     if matches!(result.status, InsertStatus::PasteSent | InsertStatus::Inserted) {
         pause_early_delivery_confirm(inner, owner);
         let mut ledger = inner.embedded_audio_pause_early_delivery.lock();
@@ -813,7 +861,12 @@ fn spawn_local_dictation_preview(
                 sealed_preview.end_ms = decoded_end;
             }
             if !text.is_empty() && text != previous_text
-                && update_embedded_audio_visual_preview(&inner, owner, text.clone())
+                && update_embedded_audio_visual_preview(&inner, owner, text.clone(), || {
+                    use crate::transcript_boundary::content_key;
+                    if content_key(&text) != content_key(&previous_text) {
+                        capture.endpoint.lock().last_preview = Some(Instant::now());
+                    }
+                })
             {
                 log::info!(
                     "[local-dictation] preview source={source:?} session_id={owner} audio_ms={end} decoded_ms={decoded_ms} engine={}",
@@ -1319,6 +1372,7 @@ mod local_microphone_tests {
     #[test]
     fn local_end_requires_fresh_complete_quiet_and_holds_pending_speech() {
         let now = Instant::now();
+        let endpoint = LocalDictationEndpoint::default();
         let mut observation = LocalVadStopObservation::new(
             LocalSpeechEvidence {
                 state: LocalSpeechActivityState::Speech,
@@ -1337,8 +1391,8 @@ mod local_microphone_tests {
             ..observation.evidence
         };
         observation.observe(quiet, now);
-        assert!(local_dictation_stop_due(&observation, 5_020, now));
-        assert!(!local_dictation_stop_due(&observation, 5_251, now));
+        assert!(local_dictation_stop_due(&endpoint, &observation, 5_020, now));
+        assert!(!local_dictation_stop_due(&endpoint, &observation, 5_251, now));
         observation.observe(
             LocalSpeechEvidence {
                 state: LocalSpeechActivityState::PendingSpeech,
@@ -1349,7 +1403,7 @@ mod local_microphone_tests {
             },
             now,
         );
-        assert!(!local_dictation_stop_due(&observation, 5_040, now));
+        assert!(!local_dictation_stop_due(&endpoint, &observation, 5_040, now));
         let initial = LocalVadStopObservation::new(
             LocalSpeechEvidence {
                 state: LocalSpeechActivityState::NonSpeech,
@@ -1359,7 +1413,43 @@ mod local_microphone_tests {
             },
             now,
         );
-        assert!(local_dictation_stop_due(&initial, 8_000, now));
+        assert!(local_dictation_stop_due(&endpoint, &initial, 8_000, now));
+    }
+
+    #[test]
+    fn local_stop_waits_three_seconds_after_the_last_preview_and_editor_receipt() {
+        let start = Instant::now();
+        let speech = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::Speech,
+            analyzed_through_ms: 14_766,
+            last_detected_speech_end_ms: Some(14_766),
+            revision: 1, activity_epoch: 1,
+            ..Default::default()
+        };
+        let mut observation = LocalVadStopObservation::new(speech, start);
+        let mut endpoint = LocalDictationEndpoint::default();
+        let confirmed_at = start + Duration::from_millis(690);
+        let submission = endpoint.begin_editor_submission(14_766);
+        let audio_is_quiet_at = confirmed_at + Duration::from_millis(1_739);
+        let quiet = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::NonSpeech,
+            analyzed_through_ms: 17_928,
+            revision: 2,
+            ..speech
+        };
+        observation.observe(quiet, audio_is_quiet_at);
+        assert!(!local_dictation_stop_due(&endpoint, &observation, 17_928, audio_is_quiet_at));
+        endpoint.finish_editor_submission(submission, 14_766, Some(confirmed_at));
+        assert!(!local_dictation_stop_due(&endpoint, &observation, 17_928, audio_is_quiet_at));
+
+        let due = confirmed_at + Duration::from_secs(3);
+        let before_due = due - Duration::from_millis(1);
+        observation.observe(LocalSpeechEvidence { analyzed_through_ms: 19_200, revision: 3, ..quiet }, before_due);
+        assert!(!local_dictation_stop_due(&endpoint, &observation, 19_200, before_due));
+        assert!(local_dictation_stop_due(&endpoint, &observation, 19_200, due));
+        let only_preview = LocalDictationEndpoint { last_preview: Some(confirmed_at), ..Default::default() };
+        assert!(!local_dictation_stop_due(&only_preview, &observation, 19_200, before_due));
+        assert!(local_dictation_stop_due(&only_preview, &observation, 19_200, due));
     }
 
     #[tokio::test]

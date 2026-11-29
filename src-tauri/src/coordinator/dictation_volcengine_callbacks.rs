@@ -113,7 +113,7 @@ fn set_volcengine_preview_callbacks(
         );
         match update {
             crate::asr::volcengine::VisualTranscriptUpdate::Provisional(_) => {
-                update_embedded_audio_visual_preview(&inner_for_visual_stream, session_id, text);
+                update_embedded_audio_visual_preview(&inner_for_visual_stream, session_id, text, || {});
             }
             crate::asr::volcengine::VisualTranscriptUpdate::ConfirmedOwnerPartition(_) => {
                 reconcile_embedded_audio_owner_visual(&inner_for_visual_stream, session_id, text);
