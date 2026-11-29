@@ -144,8 +144,14 @@ pub(crate) async fn prepare_for_selection(kind: CompanionModel) -> Result<(), St
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn is_digital_silence(pcm: &[u8]) -> bool {
-    !pcm.is_empty() && pcm.len() % 2 == 0 && pcm.iter().all(|&byte| byte == 0)
+fn is_constant_pcm(pcm: &[u8]) -> bool {
+    if pcm.len() % 2 != 0 {
+        return false;
+    }
+    let mut samples = pcm.chunks_exact(2);
+    let Some(first) = samples.next() else { return false };
+    // A fixed PCM value is an offset. There is no time-varying speech to decode.
+    samples.all(|sample| sample == first)
 }
 
 // Same quiet-boundary search used by Companion. Every source sample belongs
@@ -230,7 +236,7 @@ fn decode_segments(
         };
         let (segment, rest) = remaining.split_at(end);
         remaining = rest;
-        if is_digital_silence(segment) {
+        if is_constant_pcm(segment) {
             continue;
         }
         let text = decode(segment)?;
@@ -250,7 +256,7 @@ mod windows {
 
     use parking_lot::Mutex;
 
-    use super::{decode_segments, is_digital_silence, is_empty_local_decode, CompanionModel, CompanionPreview};
+    use super::{decode_segments, is_constant_pcm, is_empty_local_decode, CompanionModel, CompanionPreview};
     use crate::asr::local::paraformer::SherpaOfflineRecognizer;
 
     struct LocalModel {
@@ -293,7 +299,7 @@ mod windows {
 
     /// A preview only borrows an already warm and currently available recognizer.
     pub(crate) async fn preview(kind: CompanionModel, pcm: Vec<u8>) -> Result<CompanionPreview, String> {
-        if pcm.is_empty() || is_digital_silence(&pcm) {
+        if pcm.is_empty() || is_constant_pcm(&pcm) {
             return Ok(CompanionPreview::Decoded(String::new()));
         }
         tokio::task::spawn_blocking(move || {
@@ -319,7 +325,7 @@ mod windows {
     async fn companion_preview_distinguishes_busy_slot_from_silent_audio() {
         let slot = MODEL.lock();
         let kind = CompanionModel::SenseVoice;
-        let pcm = 20_i16.to_le_bytes().repeat(512);
+        let pcm = [20_u8, 0, 19, 0].repeat(256);
         assert_eq!(preview(kind, pcm).await.unwrap(), CompanionPreview::Deferred);
         assert_eq!(
             preview(kind, vec![0; 1024]).await.unwrap(),
@@ -333,7 +339,7 @@ mod windows {
         let _initializing = MODEL.lock();
         let result = transcribe_live(
             CompanionModel::Paraformer,
-            20_i16.to_le_bytes().repeat(512),
+            [20_u8, 0, 19, 0].repeat(256),
             Duration::from_secs(2),
             || true,
         )
@@ -384,6 +390,13 @@ mod windows {
         if pcm.is_empty() || pcm.len() % 2 != 0 {
             return Err("invalid PCM for local dictation".into());
         }
+        if is_constant_pcm(&pcm) {
+            return Ok(if owns_recording() {
+                CompanionPreview::Decoded(String::new())
+            } else {
+                CompanionPreview::Deferred
+            });
+        }
         let deadline = Instant::now() + timeout;
         let decode = tokio::task::spawn_blocking(move || {
             let Some(slot) = MODEL.try_lock() else {
@@ -432,6 +445,9 @@ mod windows {
     ) -> Result<String, String> {
         if pcm.is_empty() || pcm.len() % 2 != 0 {
             return Err("invalid PCM for local dictation".into());
+        }
+        if is_constant_pcm(&pcm) {
+            return Ok(String::new());
         }
         let deadline = Instant::now() + timeout;
         let decode = tokio::task::spawn_blocking(move || {
@@ -531,13 +547,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn companion_digital_silence_guard_does_not_discard_low_amplitude_voice() {
+    fn companion_constant_pcm_guard_does_not_discard_low_amplitude_voice() {
         let mut pcm = vec![0; SAMPLE_RATE * 2];
-        assert!(is_digital_silence(&pcm));
+        assert!(is_constant_pcm(&pcm));
         pcm[842] = 1;
-        assert!(!is_digital_silence(&pcm));
-        assert!(!is_digital_silence(&[]));
-        assert!(!is_digital_silence(&[0]));
+        assert!(!is_constant_pcm(&pcm));
+        assert!(!is_constant_pcm(&[]));
+        assert!(!is_constant_pcm(&[0]));
+        assert!(is_constant_pcm(&800_i16.to_le_bytes().repeat(512)));
     }
 
     #[test]
