@@ -32,6 +32,7 @@ pub(super) struct ModelFile {
 pub(super) struct ModelAssets {
     pub(super) files: std::collections::BTreeMap<String, ModelFile>,
     pub(super) download_base: Option<String>,
+    pub(super) windows_extended_graph: Option<ModelFile>,
 }
 
 #[cfg(target_os = "windows")]
@@ -339,6 +340,19 @@ mod windows {
     }
 
     #[tokio::test]
+    async fn companion_live_decode_does_not_queue_behind_a_cold_or_busy_recognizer() {
+        let _initializing = MODEL.lock();
+        let result = transcribe_live(
+            CompanionModel::Paraformer,
+            20_i16.to_le_bytes().repeat(512),
+            Duration::from_secs(2),
+            || true,
+        )
+        .await;
+        assert_eq!(result.unwrap(), CompanionPreview::Deferred);
+    }
+
+    #[tokio::test]
     #[ignore = "requires bundled companion models and neutral PCM fixture"]
     async fn companion_preview_recovers_the_same_pcm_after_model_contention() {
         let pcm = std::fs::read(
@@ -356,7 +370,71 @@ mod windows {
                 );
             }
             assert_eq!(preview(kind, pcm.clone()).await.unwrap(), clean);
+            let timeout = Duration::from_secs(10);
+            let live = transcribe_live(kind, pcm.clone(), timeout, || true).await.unwrap();
+            assert_eq!(
+                live,
+                CompanionPreview::Decoded(transcribe(kind, pcm.clone().into(), timeout).await.unwrap()),
+            );
+            assert_eq!(
+                transcribe_live(kind, pcm.clone(), timeout, || false).await.unwrap(),
+                CompanionPreview::Deferred,
+                "A queued result for a finished recording must not occupy the model",
+            );
         }
+    }
+
+    /// In-progress text may be retried. It must not queue behind initialization
+    /// or another decode and occupy the recognizer after this recording ends.
+    pub(crate) async fn transcribe_live(
+        kind: CompanionModel,
+        pcm: Vec<u8>,
+        timeout: Duration,
+        owns_recording: impl Fn() -> bool + Send + 'static,
+    ) -> Result<CompanionPreview, String> {
+        if pcm.is_empty() || pcm.len() % 2 != 0 {
+            return Err("invalid PCM for local dictation".into());
+        }
+        let deadline = Instant::now() + timeout;
+        let decode = tokio::task::spawn_blocking(move || {
+            let Some(mut slot) = MODEL.try_lock() else {
+                return Ok(CompanionPreview::Deferred);
+            };
+            let Some(model) = slot.as_mut().filter(|model| model.kind == kind) else {
+                return Ok(CompanionPreview::Deferred);
+            };
+            if !owns_recording() {
+                return Ok(CompanionPreview::Deferred);
+            }
+            let text = decode_transcript(kind, &pcm, deadline, &model.runtime, "live");
+            model.last_used = Instant::now();
+            text.map(CompanionPreview::Decoded)
+        });
+        tokio::time::timeout(timeout, decode)
+            .await
+            .map_err(|_| "Local transcription timed out".to_string())?
+            .map_err(|error| error.to_string())?
+    }
+
+    fn decode_transcript(
+        kind: CompanionModel,
+        pcm: &[u8],
+        deadline: Instant,
+        model: &SherpaOfflineRecognizer,
+        stage: &str,
+    ) -> Result<String, String> {
+        let started = Instant::now();
+        let (text, segments, empty_segments) = decode_segments(kind, pcm, |segment| {
+            if Instant::now() >= deadline {
+                return Err("Local transcription timed out".into());
+            }
+            model.decode_companion_dictation(segment)
+        })?;
+        log::info!(
+            "[local-dictation] {stage} decode provider={} audio_ms={} inference_ms={} segments={segments} empty_segments={empty_segments} chars={}",
+            kind.provider_id(), pcm.len() / 32, started.elapsed().as_millis(), text.chars().count()
+        );
+        Ok(text)
     }
 
     pub(crate) async fn transcribe(
@@ -369,18 +447,7 @@ mod windows {
         }
         let deadline = Instant::now() + timeout;
         let decode = tokio::task::spawn_blocking(move || {
-            with_model(kind, |model| {
-                let started = Instant::now();
-                let (text, segments, empty_segments) = decode_segments(kind, &pcm, |segment| {
-                    if Instant::now() >= deadline {
-                        return Err("Local transcription timed out".into());
-                    }
-                    model.decode_companion_dictation(segment)
-                })?;
-                log::info!("[local-dictation] final decode provider={} audio_ms={} inference_ms={} segments={segments} empty_segments={empty_segments} chars={}",
-                    kind.provider_id(), pcm.len() / 32, started.elapsed().as_millis(), text.chars().count());
-                Ok(text)
-            })
+            with_model(kind, |model| decode_transcript(kind, &pcm, deadline, model, "final"))
         });
         tokio::time::timeout(timeout, decode)
             .await
@@ -491,7 +558,7 @@ mod windows {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{prepare, preview, release, release_if_idle, transcribe};
+pub(crate) use windows::{prepare, preview, release, release_if_idle, transcribe, transcribe_live};
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {

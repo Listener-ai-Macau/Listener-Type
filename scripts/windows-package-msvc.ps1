@@ -404,17 +404,31 @@ function Stage-LocalModelForBundle {
   if (Test-Path -LiteralPath $modelRoot) {
     throw "A local model staging path already exists: $modelRoot"
   }
+  $extendedGraph = $false
   foreach ($file in $Source.Assets.files.PSObject.Properties) {
     $inputFile = Get-Item -LiteralPath (Join-Path $Source.Directory $file.Name)
-    if ($inputFile.Length -ne $file.Value.bytes -or
-        (Get-FileHash -LiteralPath $inputFile.FullName -Algorithm SHA256).Hash -ne $file.Value.sha256) {
+    $hash = (Get-FileHash -LiteralPath $inputFile.FullName -Algorithm SHA256).Hash
+    if ($inputFile.Length -eq $file.Value.bytes -and $hash -eq $file.Value.sha256) {
+      continue
+    }
+    $graph = $Source.Assets.windowsExtendedGraph
+    if ($file.Name -ne "model.int8.onnx" -or !$graph -or
+        $inputFile.Length -ne $graph.bytes -or $hash -ne $graph.sha256) {
       throw "$($Source.Id) artifact does not match the verified copy: $($file.Name)"
     }
+    $runtime = Join-Path $tauriRoot "resources/vad-runtime/onnxruntime.dll"
+    if ((Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash -ne $graph.runtimeSha256) {
+      throw "$($Source.Id) pre-optimized model requires its matching bundled ONNX runtime."
+    }
+    $extendedGraph = $true
   }
   New-Item -ItemType Directory -Path $modelRoot | Out-Null
   $script:stagedLocalModelRoots += $modelRoot
   foreach ($file in $Source.Assets.files.PSObject.Properties) {
     Copy-Item -LiteralPath (Join-Path $Source.Directory $file.Name) -Destination (Join-Path $modelRoot $file.Name)
+  }
+  if ($extendedGraph) {
+    [IO.File]::WriteAllText((Join-Path $modelRoot "cpu-extended.conf"), "GraphOptimizationLevel=2")
   }
   Copy-Item -LiteralPath (Join-Path $tauriRoot $Source.Assets.license) -Destination (Join-Path $modelRoot "LICENSE.txt")
   [IO.File]::WriteAllLines((Join-Path $modelRoot "NOTICE.txt"), [string[]]$Source.Assets.notice)

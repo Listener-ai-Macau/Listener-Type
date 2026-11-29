@@ -14,8 +14,14 @@
     "notice": [
       "FunASR Paraformer Large INT8.",
       "Upstream: https://www.modelscope.cn/models/iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-pytorch",
-      "Listener Type verifies the model and token files against this manifest."
-    ]
+      "Listener Type verifies the model and token files against this manifest.",
+      "The Windows installer may include the same model with its graph pre-optimized by ONNX Runtime 1.24.4 (CPU Extended)."
+    ],
+    "windowsExtendedGraph": {
+      "sha256": "22DCF9B1F274F77206111898B4A948F1893D4EB6E859F43F38E37D0FAFEF2837",
+      "bytes": 236446952,
+      "runtimeSha256": "8B695444D1A35ED0C8338B8C14438B3BE5E0A3B222B88B1E7B4CE8753F135B50"
+    }
   },
   "companion-sensevoice": {
     "files": {
@@ -33,8 +39,14 @@
       "SenseVoiceSmall by FunAudioLLM / FunASR.",
       "Original model: https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
       "Sherpa-ONNX INT8 conversion: https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07",
-      "Listener Type verifies the model and token files against this manifest."
+      "Listener Type verifies the model and token files against this manifest.",
+      "The Windows installer may include the same model with its graph pre-optimized by ONNX Runtime 1.24.4 (CPU Extended)."
     ],
-    "downloadBase": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/"
+    "downloadBase": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/",
+    "windowsExtendedGraph": {
+      "sha256": "13B7844DB9EA5D9770456B43B71417BCD5909CE3912E514BCFBCA36805F1D60C",
+      "bytes": 238055587,
+      "runtimeSha256": "8B695444D1A35ED0C8338B8C14438B3BE5E0A3B222B88B1E7B4CE8753F135B50"
+    }
   }
 }

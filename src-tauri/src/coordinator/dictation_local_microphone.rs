@@ -319,9 +319,15 @@ fn spawn_companion_phrase_delivery(
                         delivery.defer(phrase, Instant::now());
                         continue;
                     }
-                    let Ok(text) = crate::asr::local::companion_models::transcribe(
-                        capture.asr.model, pcm.into(), local_dictation_transcribe_timeout(),
-                    ).await else {
+                    let current = Arc::clone(&inner);
+                    let result = crate::asr::local::companion_models::transcribe_live(
+                        capture.asr.model,
+                        pcm,
+                        local_dictation_transcribe_timeout(),
+                        move || local_dictation_is_active(&current, owner),
+                    )
+                    .await;
+                    let Ok(CompanionPreview::Decoded(text)) = result else {
                         if phrase.retry_delay == LOCAL_PHRASE_RETRY_DELAY {
                             log::info!("[local-dictation] phrase decode deferred session_id={owner} audio_end_ms={end}");
                         }
@@ -661,9 +667,14 @@ fn spawn_local_dictation_preview(
             let result = if segment_complete {
                 // A sealed segment cannot be skipped when a concurrent phrase
                 // briefly holds the model; it supplies the next preview's head.
-                crate::asr::local::companion_models::transcribe(
-                    capture.asr.model, pcm.into(), local_dictation_transcribe_timeout(),
-                ).await.map(CompanionPreview::Decoded)
+                let current = Arc::clone(&inner);
+                crate::asr::local::companion_models::transcribe_live(
+                    capture.asr.model,
+                    pcm,
+                    local_dictation_transcribe_timeout(),
+                    move || local_dictation_is_active(&current, owner),
+                )
+                .await
             } else {
                 crate::asr::local::companion_models::preview(capture.asr.model, pcm).await
             };

@@ -8,6 +8,7 @@ mod imp {
     use std::fs;
     use std::io::{BufReader, Read, Write};
     use std::path::Path;
+    use std::time::Instant;
 
     const SAMPLE_RATE: i32 = 16_000;
     const MODEL_ARCHIVE: &str = "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2";
@@ -291,19 +292,45 @@ mod imp {
             verify_file(&model_path, MODEL_SHA256)?;
             verify_file(&tokens_path, TOKENS_SHA256)?;
 
-            Self::load_verified(&root, &model_path, &tokens_path, CompanionModel::Paraformer, true)
+            Self::load_verified(&root, &model_path, &tokens_path, CompanionModel::Paraformer, c"cpu", true)
         }
 
         pub(crate) fn load_companion(model_dir: &Path, kind: CompanionModel) -> Result<Self, String> {
             let model_path = model_dir.join(WEIGHTS_FILE);
             let tokens_path = model_dir.join(TOKENS_FILE);
-            let assets = &kind.assets().files;
-            verify_file(&model_path, &assets[WEIGHTS_FILE].sha256)?;
-            verify_file(&tokens_path, &assets[TOKENS_FILE].sha256)?;
+            let verify_started = Instant::now();
+            let assets = kind.assets();
+            let digest = sha256(&model_path)?;
+            let extended_graph = assets.windows_extended_graph.as_ref()
+                .is_some_and(|asset| asset.sha256 == digest);
+            if !extended_graph && digest != assets.files[WEIGHTS_FILE].sha256 {
+                return Err(format!("local ASR component hash mismatch for {}", model_path.display()));
+            }
+            verify_file(&tokens_path, &assets.files[TOKENS_FILE].sha256)?;
+            let provider = if extended_graph {
+                // Sherpa reads the provider options from this file itself.
+                let options = model_dir.join("cpu-extended.conf");
+                let config = fs::read_to_string(&options)
+                    .map_err(|err| format!("read packaged local ASR graph options: {err}"))?;
+                if config.trim() != "GraphOptimizationLevel=2" {
+                    return Err("packaged local ASR graph options are invalid".into());
+                }
+                CString::new(format!("cpu:{}", options.display()))
+                    .map_err(|_| "local ASR graph options path contains a null byte")?
+            } else {
+                c"cpu".to_owned()
+            };
+            let verification_ms = verify_started.elapsed().as_millis();
+            let init_started = Instant::now();
             crate::speech_vad_windows::pin_bundled_vad_onnx_runtime()?;
             let bundled = crate::speech_vad_windows::bundled_vad_runtime_root()
                 .ok_or("bundled speech recognition runtime unavailable")?;
-            Self::load_verified(&bundled, &model_path, &tokens_path, kind, false)
+            let recognizer = Self::load_verified(&bundled, &model_path, &tokens_path, kind, &provider, false)?;
+            log::info!(
+                "[local-dictation] recognizer initialized provider={} preoptimized_graph={extended_graph} verification_ms={verification_ms} graph_init_ms={}",
+                kind.provider_id(), init_started.elapsed().as_millis()
+            );
+            Ok(recognizer)
         }
 
         fn load_verified(
@@ -311,11 +338,11 @@ mod imp {
             model_path: &Path,
             tokens_path: &Path,
             kind: CompanionModel,
+            provider: &CStr,
             allow_denoiser: bool,
         ) -> Result<Self, String> {
             let model = path_cstring(model_path, "offline ASR model")?;
             let tokens = path_cstring(tokens_path, "offline ASR tokens")?;
-            let provider = CString::new("cpu").expect("literal has no nul");
             let decoding = CString::new("greedy_search").expect("literal has no nul");
             let onnx_path = root.join("onnxruntime.dll");
             let providers_path = root.join("onnxruntime_providers_shared.dll");
