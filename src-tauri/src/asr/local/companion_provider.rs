@@ -153,7 +153,7 @@ impl CompanionDictationAsr {
             captured / 16, delivered / 16, (end - delivered) / 16, coverage.is_some(),
         );
         if delivered == end {
-            let tail = self.tail_recovery.finish(delivered, captured, coverage_deadline).await;
+            let tail = self.tail_recovery.finish(delivered, delivered, captured, coverage_deadline).await;
             self.tail_recovery.retire();
             let text = if let Some(tail) = tail {
                 log::info!("[local-dictation] reviewed local tail available boundary_ms={}", delivered / 16);
@@ -163,9 +163,14 @@ impl CompanionDictationAsr {
             };
             return Ok(RawTranscript { text, duration_ms });
         }
-        self.tail_recovery.retire();
-        // Review reads finish under this lock. Dropping the weak view first
-        // lets the final decoder reuse the original allocation.
+        // An owner review can already have copied verified audio past the VAD crop.
+        // Keep that result available while the ordinary decoder checks the crop.
+        let verified_extension = end < captured
+            && self.tail_recovery.has_verified_extension(delivered, end, captured);
+        if !verified_extension {
+            self.tail_recovery.retire();
+        }
+        // The review owns its context once it has published owner verification.
         *self.buffer.lock() = LocalCaptureAudio::Released;
         let mut pcm = Arc::into_inner(pcm).expect("the finalizer owns the PCM");
         pcm.truncate((end * 2) as usize);
@@ -174,6 +179,24 @@ impl CompanionDictationAsr {
         }
         let tail = pcm;
         let result = self.transcribe_final_pcm(tail, audio_timeout).await;
+        if verified_extension {
+            let reviewed = if matches!(&result, Ok(decoded)
+                if crate::transcript_boundary::content_key(&decoded.text).is_empty())
+            {
+                self.tail_recovery.finish(delivered, end, captured, coverage_deadline).await
+            } else {
+                None
+            };
+            self.tail_recovery.retire();
+            if let Some(tail) = reviewed {
+                log::info!("[local-dictation] reviewed local tail available boundary_ms={} decode_end_ms={}",
+                    delivered / 16, end / 16);
+                return Ok(RawTranscript {
+                    text: join_local_phrases(&prefix.raw_text, &tail),
+                    duration_ms,
+                });
+            }
+        }
         finish_local_tail(prefix, duration_ms, captured, result, pending_coverage)
     }
 

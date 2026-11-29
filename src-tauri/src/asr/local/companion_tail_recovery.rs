@@ -95,9 +95,17 @@ impl LocalTailRecovery {
         });
     }
 
+    pub(super) fn has_verified_extension(&self, delivered: u64, decoded_end: u64, captured: u64) -> bool {
+        self.pending.lock().as_ref().is_some_and(|review| {
+            let verified = review.owner_verified_through.load(Ordering::Acquire) as u64;
+            review.checkpoint as u64 == delivered && decoded_end < verified && verified <= captured
+        })
+    }
+
     pub(super) async fn finish(
         &self,
         delivered: u64,
+        decoded_end: u64,
         captured: u64,
         deadline: tokio::time::Instant,
     ) -> Option<String> {
@@ -117,7 +125,7 @@ impl LocalTailRecovery {
             Ok(result) => result,
             Err(oneshot::error::TryRecvError::Empty) => {
                 let verified = verified.load(Ordering::Acquire) as u64;
-                if verified <= delivered || verified > captured {
+                if verified <= decoded_end || verified > captured {
                     return None;
                 }
                 // Speech from this owner has already been established. Use
@@ -130,7 +138,8 @@ impl LocalTailRecovery {
             Err(oneshot::error::TryRecvError::Closed) => None,
         };
         let suffix = pending?;
-        (suffix.source_end as u64 <= captured).then_some(suffix.text)
+        let source_end = suffix.source_end as u64;
+        (decoded_end < source_end && source_end <= captured).then_some(suffix.text)
     }
 
     pub(super) fn retire(&self) {
@@ -522,7 +531,7 @@ mod tests {
             });
             let now = tokio::time::Instant::now();
             assert!(tokio::time::timeout(Duration::from_millis(80),
-                recovery.finish(delivered as u64, captured as u64, now + Duration::from_secs(1)))
+                recovery.finish(delivered as u64, delivered as u64, captured as u64, now + Duration::from_secs(1)))
                 .await.unwrap().is_none());
         }
 
@@ -538,7 +547,7 @@ mod tests {
         });
         let now = tokio::time::Instant::now();
         assert!(tokio::time::timeout(Duration::from_millis(120),
-            recovery.finish(delivered as u64, captured as u64, now + Duration::from_millis(20)))
+            recovery.finish(delivered as u64, delivered as u64, captured as u64, now + Duration::from_millis(20)))
             .await.unwrap().is_none());
         recovery.retire();
         assert!(cancelled.load(Ordering::Acquire));
