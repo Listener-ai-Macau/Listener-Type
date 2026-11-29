@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 use parking_lot::Mutex;
@@ -35,9 +35,24 @@ pub(crate) fn join_local_phrases(prefix: &str, phrase: &str) -> String {
 pub(crate) struct CompanionDictationAsr {
     pub(crate) model: CompanionModel,
     pub(crate) local_phrase_prefix: tokio::sync::Mutex<LocalPhrasePrefix>,
-    buffer: Mutex<Vec<u8>>,
+    buffer: Mutex<LocalCaptureAudio>,
     cancel_generation: AtomicU64,
     tail_recovery: LocalTailRecovery,
+}
+
+enum LocalCaptureAudio {
+    Recording(Vec<u8>),
+    Sealed(Weak<Vec<u8>>),
+    Released,
+}
+
+impl LocalCaptureAudio {
+    fn recording(&self) -> &[u8] {
+        match self {
+            Self::Recording(pcm) => pcm,
+            Self::Sealed(_) | Self::Released => &[],
+        }
+    }
 }
 
 const FINAL_SPEECH_CONTEXT_SAMPLES: u64 = 3_200;
@@ -70,7 +85,7 @@ impl CompanionDictationAsr {
         Self {
             model,
             local_phrase_prefix: tokio::sync::Mutex::new(LocalPhrasePrefix::default()),
-            buffer: Mutex::new(Vec::new()),
+            buffer: Mutex::new(LocalCaptureAudio::Recording(Vec::new())),
             cancel_generation: AtomicU64::new(0),
             tail_recovery: LocalTailRecovery::default(),
         }
@@ -82,28 +97,34 @@ impl CompanionDictationAsr {
         audio_timeout: std::time::Duration,
     ) -> Result<RawTranscript> {
         let cancel_generation = self.cancel_generation.load(Ordering::SeqCst);
-        // Finalization owns the accumulated session audio. Transfer it so a
-        // long recording does not need a second full buffer during inference.
-        let pcm = std::mem::take(&mut *self.buffer.lock());
+        let pcm = {
+            let mut buffer = self.buffer.lock();
+            let LocalCaptureAudio::Recording(recording) = &mut *buffer else {
+                return Ok(RawTranscript { text: String::new(), duration_ms: 0 });
+            };
+            // Finalization owns the capture. An admitted review can still read
+            // the same immutable samples during the existing coverage wait.
+            let pcm = Arc::new(std::mem::take(recording));
+            *buffer = LocalCaptureAudio::Sealed(Arc::downgrade(&pcm));
+            pcm
+        };
         if pcm.is_empty() {
             self.tail_recovery.retire();
-            return Ok(RawTranscript {
-                text: String::new(),
-                duration_ms: 0,
-            });
+            *self.buffer.lock() = LocalCaptureAudio::Released;
+            return Ok(RawTranscript { text: String::new(), duration_ms: 0 });
         }
 
         let result = self.transcribe_with_local_phrase_prefix(pcm, coverage, audio_timeout).await;
+        *self.buffer.lock() = LocalCaptureAudio::Released;
         if self.cancel_generation.load(Ordering::SeqCst) != cancel_generation {
             anyhow::bail!("Local transcription cancelled");
         }
-        self.buffer.lock().clear();
         result
     }
 
     async fn transcribe_with_local_phrase_prefix(
         &self,
-        mut pcm: Vec<u8>,
+        pcm: Arc<Vec<u8>>,
         mut pending_coverage: Option<oneshot::Receiver<FinalSpeechCoverage>>,
         audio_timeout: std::time::Duration,
     ) -> Result<RawTranscript> {
@@ -140,6 +161,10 @@ impl CompanionDictationAsr {
             return Ok(RawTranscript { text, duration_ms });
         }
         self.tail_recovery.retire();
+        // Review reads finish under this lock. Dropping the weak view first
+        // lets the final decoder reuse the original allocation.
+        *self.buffer.lock() = LocalCaptureAudio::Released;
+        let mut pcm = Arc::into_inner(pcm).expect("the finalizer owns the PCM");
         pcm.truncate((end * 2) as usize);
         if delivered != 0 {
             pcm = pcm.split_off((delivered * 2) as usize);
@@ -164,17 +189,27 @@ impl CompanionDictationAsr {
     pub(crate) fn preview_pcm(&self, end_ms: u64, window_ms: usize) -> Vec<u8> {
         const BYTES_PER_MS: usize = 32;
         let buffer = self.buffer.lock();
-        let end = (end_ms as usize).saturating_mul(BYTES_PER_MS).min(buffer.len());
+        let pcm = buffer.recording();
+        let end = (end_ms as usize).saturating_mul(BYTES_PER_MS).min(pcm.len());
         let start = end.saturating_sub(window_ms * BYTES_PER_MS);
-        buffer[start..end].to_vec()
+        pcm[start..end].to_vec()
     }
 
     pub(crate) fn initial_pcm(&self, bytes: usize) -> Option<Vec<u8>> {
-        self.buffer.lock().get(..bytes).map(<[u8]>::to_vec)
+        self.buffer.lock().recording().get(..bytes).map(<[u8]>::to_vec)
     }
 
     fn audio_samples(&self, start: usize, end: usize) -> Option<Vec<u8>> {
-        self.buffer.lock().get(start.checked_mul(2)?..end.checked_mul(2)?).map(<[u8]>::to_vec)
+        let range = start.checked_mul(2)?..end.checked_mul(2)?;
+        let buffer = self.buffer.lock();
+        match &*buffer {
+            LocalCaptureAudio::Recording(pcm) => pcm.get(range).map(<[u8]>::to_vec),
+            LocalCaptureAudio::Sealed(pcm) => {
+                let pcm = pcm.upgrade()?;
+                pcm.get(range).map(<[u8]>::to_vec)
+            }
+            LocalCaptureAudio::Released => None,
+        }
     }
 
     pub(crate) fn watch_tail_receipt(
@@ -197,7 +232,7 @@ impl CompanionDictationAsr {
     pub fn cancel(&self) {
         self.cancel_generation.fetch_add(1, Ordering::SeqCst);
         self.tail_recovery.retire();
-        self.buffer.lock().clear();
+        *self.buffer.lock() = LocalCaptureAudio::Released;
     }
 }
 
@@ -224,7 +259,9 @@ fn finish_local_tail(
 
 impl crate::recorder::AudioConsumer for CompanionDictationAsr {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        self.buffer.lock().extend_from_slice(pcm);
+        if let LocalCaptureAudio::Recording(buffer) = &mut *self.buffer.lock() {
+            buffer.extend_from_slice(pcm);
+        }
     }
 }
 

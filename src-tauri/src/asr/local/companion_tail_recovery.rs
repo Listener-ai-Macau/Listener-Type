@@ -327,4 +327,57 @@ mod tests {
         assert_eq!(finalized.text, "保留已写入的正文。");
         assert!(cancelled.load(Ordering::Acquire));
     }
+
+    #[tokio::test]
+    async fn tail_review_can_read_sealed_pcm_during_final_coverage() {
+        use crate::recorder::AudioConsumer;
+        use super::super::{FinalSpeechCoverage, LocalPhrasePrefix};
+        use super::*;
+
+        let asr = CompanionDictationAsr::new(CompanionModel::Paraformer);
+        let checkpoint = 4_000 * SAMPLES_PER_MS;
+        let captured = checkpoint + SAMPLES_PER_MS * 900;
+        let prefix = "一个电子";
+        let tail = "组成";
+        let pcm: Vec<u8> = (0..captured)
+            .flat_map(|sample| ((sample % 1_000) as i16 - 500).to_le_bytes())
+            .collect();
+        asr.consume_pcm_chunk(&pcm);
+        *asr.local_phrase_prefix.lock().await = LocalPhrasePrefix {
+            end_ms: 4_000,
+            raw_text: prefix.to_owned(),
+        };
+        let (review_sender, result) = oneshot::channel();
+        *asr.tail_recovery.pending.lock() = Some(PendingReview {
+            checkpoint,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+
+        let (coverage_sender, coverage) = oneshot::channel();
+        let mut finalizing = Box::pin(asr.transcribe(Some(coverage), Duration::from_secs(5)));
+        tokio::select! {
+            biased;
+            _ = &mut finalizing => panic!("finalized before its coverage receipt"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(asr.preview_pcm(4_000, 200).is_empty());
+        let source_start = checkpoint - CONTEXT_SAMPLES;
+        let source_end = checkpoint + SAMPLES_PER_MS * 700;
+        // Simulate an already admitted reviewer resuming its bounded read.
+        // The recognizer and speaker check are independent native fixture gates.
+        let suffix = asr.audio_samples(source_start, source_end)
+            .filter(|observed| observed == &pcm[source_start * 2..source_end * 2])
+            .map(|_| ReviewedSuffix { source_end, text: tail.to_owned() });
+        review_sender.send(suffix).ok().unwrap();
+        coverage_sender.send(FinalSpeechCoverage {
+            analyzed_from: 0,
+            analyzed_through: captured as u64,
+            last_possible_speech_end: Some(checkpoint as u64),
+        }).unwrap();
+        let result = finalizing.await.unwrap();
+        assert_eq!(result.text, format!("{prefix}{tail}"), "sealed PCM must stay readable to an in-flight review");
+        assert_eq!(result.duration_ms, 4_900);
+        assert!(asr.audio_samples(source_start, source_end).is_none());
+    }
 }
