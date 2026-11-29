@@ -20,6 +20,19 @@ pub(super) struct LocalDictationCapture {
     evidence: Arc<Mutex<LocalSpeechEvidence>>,
     provisional_receipt: Mutex<Option<(crate::insertion::PasteReceiptHandle, Instant)>>,
     endpoint: Mutex<LocalDictationEndpoint>,
+    preview_basis: Mutex<LocalPreviewBasis>,
+}
+
+#[derive(Default)]
+struct LocalPreviewBasis {
+    start_ms: u64,
+    key: String,
+}
+
+impl LocalPreviewBasis {
+    fn supports(&self, start_ms: u64, prefix_key: &str) -> bool {
+        self.start_ms == start_ms && !prefix_key.is_empty() && self.key.starts_with(prefix_key)
+    }
 }
 
 #[derive(Default)]
@@ -73,6 +86,7 @@ impl LocalDictationCapture {
             evidence,
             provisional_receipt: Mutex::new(None),
             endpoint: Mutex::new(LocalDictationEndpoint::default()),
+            preview_basis: Mutex::new(LocalPreviewBasis::default()),
         }
     }
 
@@ -578,6 +592,10 @@ fn append_companion_phrase(
     if phrase.trim().is_empty() || !crate::insertion::clipboard_transport_is_reversible() {
         return LocalPhraseDispatch::Finished;
     }
+    let provisional_key = (!sealed).then(|| crate::transcript_boundary::content_key(phrase));
+    if provisional_key.as_ref().is_some_and(|key| !capture.preview_basis.lock().supports(start, key)) {
+        return LocalPhraseDispatch::Finished;
+    }
     let Some(origin) = inner.dictation_clipboard_origin.lock().as_ref()
         .filter(|(session, _)| *session == owner).map(|(_, ticket)| *ticket)
     else { return LocalPhraseDispatch::Finished; };
@@ -637,11 +655,16 @@ fn append_companion_phrase(
     let shortcut = inner.prefs.get().paste_shortcut;
     let submission = capture.endpoint.lock().begin_editor_submission(end);
     let weak_capture = Arc::downgrade(capture);
+    let guard_capture = weak_capture.clone();
     let result = crate::insertion::guarded_local_append_with_receipt(
         &delta, shortcut, crate::insertion::SessionPasteScope {
             session_id: owner, previous_body: before, replace: false,
             require_owned_append: false,
-        }, origin, !sealed, move || local_editor_target_is_listening(&guard, owner),
+        }, origin, !sealed, move || {
+            local_editor_target_is_listening(&guard, owner)
+                && provisional_key.as_ref().is_none_or(|key| guard_capture.upgrade()
+                    .is_some_and(|capture| capture.preview_basis.lock().supports(start, key)))
+        },
         move |receipt| {
             use crate::insertion::PasteReceiptOutcome;
             if let Some(capture) = weak_capture.upgrade() {
@@ -743,10 +766,31 @@ fn spawn_local_dictation_endpoint(
 
 }
 
+// The Windows clipboard transaction runs separately from the rolling preview.
+#[derive(Default)]
+struct LocalProvisionalEditorTask {
+    job: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl LocalProvisionalEditorTask {
+    fn is_idle(&self) -> bool {
+        self.job.as_ref().is_none_or(tokio::task::JoinHandle::is_finished)
+    }
+
+    fn try_begin(&mut self, action: impl FnOnce() + Send + 'static) -> bool {
+        if !self.is_idle() {
+            return false;
+        }
+        self.job = Some(tokio::task::spawn_blocking(action));
+        true
+    }
+}
+
 async fn try_local_phrase_before_pause(
     inner: &Arc<Inner>, owner: SessionId, capture: &Arc<LocalDictationCapture>,
     source: DictationInputSource, start: u64, end: u64, whole: &str,
     observations: &local_live_phrase::LivePhraseObservations,
+    editor: &mut LocalProvisionalEditorTask,
 ) {
     if !local_editor_target_is_listening(inner, owner) {
         return;
@@ -782,9 +826,9 @@ async fn try_local_phrase_before_pause(
         let session = Arc::clone(inner);
         let capture = Arc::clone(capture);
         let end = start + cut as u64 / 32;
-        let _ = tokio::task::spawn_blocking(move || {
-            append_companion_phrase(&session, owner, &capture, start, end, &prefix, source, false)
-        }).await;
+        editor.try_begin(move || {
+            append_companion_phrase(&session, owner, &capture, start, end, &prefix, source, false);
+        });
         return;
     }
 }
@@ -800,6 +844,7 @@ fn spawn_local_dictation_preview(
         let mut previous_text = String::new();
         let mut sealed_preview = LocalPhrasePrefix::default();
         let mut observations = local_live_phrase::LivePhraseObservations::default();
+        let mut provisional_editor = LocalProvisionalEditorTask::default();
         while local_dictation_is_active(&inner, owner) {
             tokio::time::sleep(Duration::from_millis(120)).await;
             if !local_dictation_is_active(&inner, owner) {
@@ -843,10 +888,14 @@ fn spawn_local_dictation_preview(
                     continue;
                 }
             };
+            let audio_start = sealed_preview.end_ms;
+            *capture.preview_basis.lock() = LocalPreviewBasis {
+                start_ms: audio_start,
+                key: crate::transcript_boundary::content_key(&text),
+            };
             if !segment_complete && text.trim().is_empty() {
                 continue;
             }
-            let audio_start = sealed_preview.end_ms;
             let candidate_source = (starts_at_committed_audio && !segment_complete
                 && evidence.state == LocalSpeechActivityState::Speech
                 && observations.observe(audio_start, end, &text)).then(|| text.clone());
@@ -875,9 +924,11 @@ fn spawn_local_dictation_preview(
                 );
                 previous_text = text;
             }
-            if let Some(candidate_source) = candidate_source {
-                try_local_phrase_before_pause(&inner, owner, &capture, source, audio_start,
-                    end, &candidate_source, &observations).await;
+            if provisional_editor.is_idle() {
+                if let Some(candidate_source) = candidate_source {
+                    try_local_phrase_before_pause(&inner, owner, &capture, source, audio_start,
+                        end, &candidate_source, &observations, &mut provisional_editor).await;
+                }
             }
         }
     });
@@ -885,6 +936,54 @@ fn spawn_local_dictation_preview(
 
 #[cfg(test)]
 mod local_microphone_tests {
+    #[tokio::test]
+    async fn blocked_provisional_editor_does_not_hold_up_the_next_preview() {
+        let (old_entered_tx, old_entered) = tokio::sync::oneshot::channel();
+        let (old_release, old_release_rx) = tokio::sync::oneshot::channel();
+        let (old_preview_tx, mut old_preview) = tokio::sync::oneshot::channel();
+        let old_loop = tokio::spawn(async move {
+            // This was the 342 preview loop's inline clipboard wait.
+            tokio::task::spawn_blocking(move || {
+                let _ = old_entered_tx.send(());
+                let _ = old_release_rx.blocking_recv();
+            }).await.unwrap();
+            let _ = old_preview_tx.send(());
+        });
+        tokio::time::timeout(Duration::from_secs(3), old_entered).await.unwrap().unwrap();
+        assert!(matches!(old_preview.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        old_release.send(()).unwrap();
+        old_loop.await.unwrap();
+        old_preview.await.unwrap();
+
+        let (new_entered_tx, new_entered) = tokio::sync::oneshot::channel();
+        let (new_release, new_release_rx) = tokio::sync::oneshot::channel();
+        let mut pending = LocalProvisionalEditorTask::default();
+        assert!(pending.try_begin(move || {
+            let _ = new_entered_tx.send(());
+            let _ = new_release_rx.blocking_recv();
+        }));
+        tokio::time::timeout(Duration::from_secs(3), new_entered).await.unwrap().unwrap();
+        assert!(!pending.is_idle());
+        assert!(!pending.try_begin(|| panic!("a second editor transaction must not start")));
+        let next_preview = LocalPreviewBasis { start_ms: 0, key: "第二次正常预览".into() };
+        assert!(next_preview.supports(0, "第二次"));
+        new_release.send(()).unwrap();
+        pending.job.take().unwrap().await.unwrap();
+        assert!(pending.is_idle());
+    }
+
+    #[test]
+    fn stale_provisional_phrase_requires_its_original_preview_audio_and_words() {
+        let original = LocalPreviewBasis { start_ms: 2_000, key: "保留真正的最后三个字".into() };
+        assert!(original.supports(2_000, "保留真正的"));
+        assert!(!original.supports(2_020, "保留真正的"));
+        assert!(!original.supports(2_000, ""));
+        let revised = LocalPreviewBasis { start_ms: 2_000, key: "保留确实的最后三个字".into() };
+        assert!(!revised.supports(2_000, "保留真正的"));
+        let extended = LocalPreviewBasis { start_ms: 2_000, key: "保留真正的最后三个字。接着说".into() };
+        assert!(extended.supports(2_000, "保留真正的最后三个字"));
+    }
+
     #[tokio::test]
     async fn pending_early_receipt_allows_finalization_to_wait_only_until_its_deadline() {
         use crate::insertion::{pending_receipt_handle_for_test, PasteReceiptCompletion,
@@ -1451,6 +1550,7 @@ mod local_microphone_tests {
             evidence: Arc::new(Mutex::new(quiet)),
             provisional_receipt: Mutex::new(None),
             endpoint: Mutex::new(LocalDictationEndpoint::default()),
+            preview_basis: Mutex::new(LocalPreviewBasis::default()),
         };
         let mut observation = LocalVadStopObservation::new(speech, now);
         observation.observe(quiet, now);
