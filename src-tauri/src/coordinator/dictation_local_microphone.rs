@@ -238,12 +238,13 @@ fn claim_local_quiet_stop<T>(
     let evidence = capture.evidence.lock();
     let now = Instant::now();
     observation.observe(*evidence, now);
-    let no_speech = evidence.activity_epoch == 0 && evidence.last_detected_speech_end_ms.is_none();
-    let tail_analyzed = audio.captured_samples.saturating_sub(evidence.analyzed_through_samples)
-        <= 2 * crate::speech_vad_windows::VAD_WINDOW_SAMPLES as u64;
+    let tail_analyzed = audio.captured_samples.checked_sub(evidence.analyzed_through_samples)
+        .is_some_and(|remaining| remaining < crate::speech_vad_windows::VAD_WINDOW_SAMPLES as u64);
     let endpoint = capture.endpoint.lock();
-    if audio.sealed || !local_dictation_stop_due(&endpoint, observation, audio.captured_samples / 16, now)
-        || (no_speech && !tail_analyzed)
+    // The worker leaves a partial frame buffered. A complete queued frame may
+    // contain a new onset, even after enough preceding silence to initiate STOP.
+    if audio.sealed || !tail_analyzed
+        || !local_dictation_stop_due(&endpoint, observation, audio.captured_samples / 16, now)
     {
         return None;
     }
@@ -1414,6 +1415,74 @@ mod local_microphone_tests {
             now,
         );
         assert!(local_dictation_stop_due(&endpoint, &initial, 8_000, now));
+    }
+
+    #[test]
+    fn automatic_local_stop_waits_for_already_captured_vad_frames() {
+        use crate::asr::local::companion_models::CompanionModel;
+        use crate::speech_vad_windows::VAD_WINDOW_SAMPLES;
+
+        let now = Instant::now();
+        let speech = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::Speech,
+            analyzed_through_samples: 32_256,
+            analyzed_through_ms: 2_016,
+            last_detected_speech_end_ms: Some(2_016),
+            revision: 1,
+            activity_epoch: 1,
+            ..Default::default()
+        };
+        let quiet = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::NonSpeech,
+            analyzed_through_samples: 80_384,
+            analyzed_through_ms: 5_024,
+            revision: 2,
+            ..speech
+        };
+        let frame = VAD_WINDOW_SAMPLES as u64;
+        let pcm_end = quiet.analyzed_through_samples + 4 * frame;
+        let capture = LocalDictationCapture {
+            asr: Arc::new(CompanionDictationAsr::new(CompanionModel::Paraformer)),
+            audio: Mutex::new(LocalDictationAudio {
+                activity: LocalSpeechActivity::disabled(),
+                captured_samples: pcm_end,
+                sealed: false,
+            }),
+            evidence: Arc::new(Mutex::new(quiet)),
+            provisional_receipt: Mutex::new(None),
+            endpoint: Mutex::new(LocalDictationEndpoint::default()),
+        };
+        let mut observation = LocalVadStopObservation::new(speech, now);
+        observation.observe(quiet, now);
+        assert!(local_dictation_stop_due(
+            &capture.endpoint.lock(), &observation, pcm_end / 16, now
+        ));
+        let premature = claim_local_quiet_stop(&capture, &mut observation, || Some("stop"));
+        assert_eq!(premature, None, "quiet from 128 ms earlier must not authorize STOP");
+
+        *capture.evidence.lock() = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::PendingSpeech,
+            analyzed_through_samples: pcm_end,
+            analyzed_through_ms: pcm_end / 16,
+            pending_speech_start_ms: Some(5_056),
+            revision: 3,
+            activity_epoch: 2,
+            ..quiet
+        };
+        assert!(claim_local_quiet_stop(&capture, &mut observation, || Some(())).is_none());
+
+        let mut observation = LocalVadStopObservation::new(speech, now);
+        let mut still_quiet = LocalSpeechEvidence { revision: 3, ..quiet };
+        *capture.evidence.lock() = still_quiet;
+        capture.audio.lock().captured_samples = quiet.analyzed_through_samples + frame;
+        assert!(claim_local_quiet_stop(&capture, &mut observation, || Some(())).is_none());
+        capture.audio.lock().captured_samples -= 1;
+        assert_eq!(claim_local_quiet_stop(&capture, &mut observation, || Some(())), Some(()));
+        still_quiet.analyzed_through_samples += frame;
+        still_quiet.analyzed_through_ms = still_quiet.analyzed_through_samples / 16;
+        still_quiet.revision += 1;
+        *capture.evidence.lock() = still_quiet;
+        assert!(claim_local_quiet_stop(&capture, &mut observation, || Some(())).is_none());
     }
 
     #[test]
