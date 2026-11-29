@@ -14283,8 +14283,9 @@ fn embedded_streaming_tail_chunk_remains_asr_input_until_the_session_drains() {
         metadata: None,
     };
 
-    assert!(embedded_streaming_chunk_is_asr_input(&before_stop));
-    assert!(embedded_streaming_chunk_is_asr_input(&after_stop));
+    assert!(embedded_streaming_chunk_is_asr_input(&before_stop, None));
+    assert!(embedded_streaming_chunk_is_asr_input(&after_stop, Some(2)));
+    assert!(!embedded_streaming_chunk_is_asr_input(&after_stop, Some(1)));
     session
         .consume_streaming_pcm(
             &coordinator.inner,
@@ -22318,6 +22319,10 @@ async fn ended_ensure_predecessor_late_tail_stays_with_its_collector() {
     assert!(!stream.handle_notification(inner,&build_session_start_notification(93)).await.unwrap());
     assert!(!stream.handle_notification(inner,&stop).await.unwrap());
     assert_eq!(stream.ended_ensure_predecessor.as_ref().unwrap().2.inner().stats().received_packet_count,2);
+    let outside_stop = build_audio_data_notification(93, 2, &vec![9; 320]).unwrap();
+    assert!(!stream.handle_notification(inner, &outside_stop).await.unwrap());
+    assert!(!stream.last_actor_pcm_consumed);
+    assert_eq!(stream.session.as_ref().unwrap().archive_pcm.as_ref().unwrap(), &expected_pcm);
     stream.accepted_wake_capture_ensure.as_mut().unwrap().deadline_at=Instant::now()-Duration::from_millis(1);
     assert!(!stream.expire_accepted_wake_capture_if_due(inner));
     assert_eq!(stream.embedded_session_id,Some(93));

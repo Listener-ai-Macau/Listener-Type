@@ -438,6 +438,20 @@ impl EmbeddedStreamingDictation {
                     return Ok(false);
                 }
                 let chunk_session_id = chunk.session_id;
+                let declared_packet_count = if self.awaiting_ended_predecessor_pcm(chunk_session_id) {
+                    self.ended_ensure_predecessor.as_ref().map(|(_, count, _)| *count)
+                } else if self.embedded_session_id == Some(chunk_session_id) {
+                    self.pending_stop_expected_packet_count
+                } else {
+                    None
+                };
+                if !embedded_streaming_chunk_is_asr_input(&chunk, declared_packet_count) {
+                    log::info!(
+                        "[coord] PCM outside declared STOP excluded session_id={} packet_sequence={} declared_packets={:?} pcm_bytes={}",
+                        chunk_session_id, chunk.packet_sequence, declared_packet_count, chunk.pcm.len()
+                    );
+                    return Ok(false);
+                }
                 let from_owned_predecessor = self.session.is_some()
                     && (self.embedded_session_id == Some(chunk_session_id)
                         || self.awaiting_ended_predecessor_pcm(chunk_session_id));
@@ -704,116 +718,106 @@ impl EmbeddedStreamingDictation {
                         }
                     }
                 }
-                if embedded_streaming_chunk_is_asr_input(&chunk) {
-                    self.begin_session_if_needed(inner, chunk.session_id)
-                        .await?;
-                    let proactive_stop_due = {
-                        let session = self
-                            .session
-                            .as_mut()
-                            .ok_or_else(|| "嵌入式音频流式听写 session 尚未创建".to_string())?;
-                        let accepted_destination_start = session.accepted_pcm_cursor.position();
-                        let streamed_pcm_bytes_before = session.streamed_pcm_bytes;
-                        crate::observability::record_embedded_audio_first_packet(
-                            session.session_id,
+                self.begin_session_if_needed(inner, chunk.session_id)
+                    .await?;
+                let proactive_stop_due = {
+                    let session = self
+                        .session
+                        .as_mut()
+                        .ok_or_else(|| "嵌入式音频流式听写 session 尚未创建".to_string())?;
+                    let accepted_destination_start = session.accepted_pcm_cursor.position();
+                    let streamed_pcm_bytes_before = session.streamed_pcm_bytes;
+                    crate::observability::record_embedded_audio_first_packet(
+                        session.session_id,
+                    );
+                    let accepted_source_interval = session
+                        .consume_streaming_pcm_from_segment_with_collector_metadata(
+                            inner,
+                            &chunk.pcm,
+                            chunk.raw_input_level_percent,
+                            Some(chunk_session_id),
+                            source_observation.clone(),
+                            source_observation_is_explicit,
+                            chunk.metadata,
+                        )?;
+                    // This method returns Ok(()) for inactive or
+                    // stop-rejected sessions. The accepted-byte
+                    // boundary is the product fact; diagnostic
+                    // cursors are not an acceptance signal.
+                    let accepted_bytes = session
+                        .streamed_pcm_bytes
+                        .saturating_sub(streamed_pcm_bytes_before);
+                    self.last_actor_pcm_consumed = accepted_bytes > 0;
+                    if accepted_bytes > 0 {
+                        let source_admission_operation_id =
+                            session.next_source_admission_operation_id();
+                        let accepted_destination_range = accepted_destination_start
+                            .zip(session.accepted_pcm_cursor.position())
+                            .and_then(|(start, end)| {
+                                (end >= start && end - start == accepted_bytes as u64)
+                                    .then_some(crate::observability::PcmRange { start, end })
+                            });
+                        record_source_admission_dependency(
+                            &session.source_admission_ledger,
+                            source_admission_context.as_ref(),
+                            SourceAdmissionOperationOwner::Session {
+                                session_id: session.session_id,
+                            },
+                            SourceAdmissionUse::SessionBodyInput,
+                            accepted_destination_range.map(|range| {
+                                SourceAdmissionOwnerRange::Session {
+                                    start: range.start,
+                                    end: range.end,
+                                }
+                            }),
+                            accepted_source_interval,
+                            accepted_bytes,
+                            source_admission_operation_id,
                         );
-                        let accepted_source_interval = session
-                            .consume_streaming_pcm_from_segment_with_collector_metadata(
-                                inner,
-                                &chunk.pcm,
-                                chunk.raw_input_level_percent,
-                                Some(chunk_session_id),
-                                source_observation.clone(),
-                                source_observation_is_explicit,
-                                chunk.metadata,
-                            )?;
-                        // This method returns Ok(()) for inactive or
-                        // stop-rejected sessions. The accepted-byte
-                        // boundary is the product fact; diagnostic
-                        // cursors are not an acceptance signal.
-                        let accepted_bytes = session
-                            .streamed_pcm_bytes
-                            .saturating_sub(streamed_pcm_bytes_before);
-                        self.last_actor_pcm_consumed = accepted_bytes > 0;
-                        if accepted_bytes > 0 {
-                            let source_admission_operation_id =
-                                session.next_source_admission_operation_id();
-                            let accepted_destination_range = accepted_destination_start
-                                .zip(session.accepted_pcm_cursor.position())
-                                .and_then(|(start, end)| {
-                                    (end >= start && end - start == accepted_bytes as u64)
-                                        .then_some(crate::observability::PcmRange { start, end })
-                                });
-                            record_source_admission_dependency(
-                                &session.source_admission_ledger,
-                                source_admission_context.as_ref(),
-                                SourceAdmissionOperationOwner::Session {
-                                    session_id: session.session_id,
-                                },
-                                SourceAdmissionUse::SessionBodyInput,
-                                accepted_destination_range.map(|range| {
-                                    SourceAdmissionOwnerRange::Session {
-                                        start: range.start,
-                                        end: range.end,
-                                    }
-                                }),
-                                accepted_source_interval,
-                                accepted_bytes,
-                                source_admission_operation_id,
-                            );
-                        }
-                        // Normally endpointing is content-aware and driven by
-                        // ASR/speaker callbacks. If the provider failed, use
-                        // only the local safety fallback to avoid an endless
-                        // recording with no output path.
-                        let asr_delivery_failed = session
-                            .volcengine_asr
-                            .as_ref()
-                            .is_some_and(|asr| asr.audio_delivery_failed());
-                        let silence_threshold_ms =
-                            proactive_stop_silence_threshold_ms(asr_delivery_failed);
-                        session.proactive_stop_body_started
-                            && session.proactive_stop_silence_ms >= silence_threshold_ms
-                            && !session.proactive_stop_dispatched
-                    };
-                    if proactive_stop_due {
-                        // Mirror stop_dictation: ask the firmware to cut the session
-                        // short. The device then emits Stopped, which drives the normal
-                        // finish_completed_streaming_session path — no bespoke finish.
-                        let stop_sent = request_embedded_ble_recording_stop_from_host(
+                    }
+                    // Normally endpointing is content-aware and driven by
+                    // ASR/speaker callbacks. If the provider failed, use
+                    // only the local safety fallback to avoid an endless
+                    // recording with no output path.
+                    let asr_delivery_failed = session
+                        .volcengine_asr
+                        .as_ref()
+                        .is_some_and(|asr| asr.audio_delivery_failed());
+                    let silence_threshold_ms =
+                        proactive_stop_silence_threshold_ms(asr_delivery_failed);
+                    session.proactive_stop_body_started
+                        && session.proactive_stop_silence_ms >= silence_threshold_ms
+                        && !session.proactive_stop_dispatched
+                };
+                if proactive_stop_due {
+                    // Mirror stop_dictation: ask the firmware to cut the session
+                    // short. The device then emits Stopped, which drives the normal
+                    // finish_completed_streaming_session path — no bespoke finish.
+                    let stop_sent = request_embedded_ble_recording_stop_from_host(
+                        inner,
+                        "provider_delivery_failure_safety",
+                    )
+                    .await
+                    .unwrap_or(false);
+                    if stop_sent {
+                        let _ = request_embedded_audio_stop_feedback(
                             inner,
                             "provider_delivery_failure_safety",
-                        )
-                        .await
-                        .unwrap_or(false);
-                        if stop_sent {
-                            let _ = request_embedded_audio_stop_feedback(
-                                inner,
-                                "provider_delivery_failure_safety",
-                            );
-                            if let Some(session) = self.session.as_mut() {
-                                session.proactive_stop_dispatched = true;
-                            }
-                            log::info!(
-                                "[coord] embedded audio proactive trailing-silence stop sent (session_id={}, silence_ms>={})",
-                                chunk.session_id,
-                                proactive_stop_silence_threshold_ms(
-                                    self.session
-                                        .as_ref()
-                                        .and_then(|session| session.volcengine_asr.as_ref())
-                                        .is_some_and(|asr| asr.audio_delivery_failed()),
-                                )
-                            );
+                        );
+                        if let Some(session) = self.session.as_mut() {
+                            session.proactive_stop_dispatched = true;
                         }
+                        log::info!(
+                            "[coord] embedded audio proactive trailing-silence stop sent (session_id={}, silence_ms>={})",
+                            chunk.session_id,
+                            proactive_stop_silence_threshold_ms(
+                                self.session
+                                    .as_ref()
+                                    .and_then(|session| session.volcengine_asr.as_ref())
+                                    .is_some_and(|asr| asr.audio_delivery_failed()),
+                            )
+                        );
                     }
-                } else {
-                    log::info!(
-                        "[coord] embedded audio streaming tail packet excluded from ASR after STOP (session_id={}, packet_sequence={}, pcm_bytes={})",
-                        chunk.session_id,
-                        chunk.packet_sequence,
-                        chunk.pcm.len()
-                    );
-                    self.show_transcribing_after_stop(inner);
                 }
                 if let Some(expected_packet_count) = self.pending_stop_expected_packet_count {
                     if self.collector.inner().has_successful_complete_session() {

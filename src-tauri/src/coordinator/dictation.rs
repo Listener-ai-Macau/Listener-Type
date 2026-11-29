@@ -2177,11 +2177,12 @@ async fn submit_embedded_pcm_for_dictation_with_stats(
 }
 
 fn embedded_streaming_chunk_is_asr_input(
-    _chunk: &crate::embedded_audio::StreamingPcmChunk,
+    chunk: &crate::embedded_audio::StreamingPcmChunk,
+    declared_packet_count: Option<u16>,
 ) -> bool {
-    // The collector has already validated session ownership and sequence. STOP ends capture,
-    // but firmware can still drain valid PCM from that same capture after its control packet.
-    true
+    // STOP declares the exclusive sequence limit. A packet below it still
+    // belongs to this recording even when transport delivers it after STOP.
+    declared_packet_count.is_none_or(|count| chunk.packet_sequence < count)
 }
 
 async fn persist_verified_wake_phrase_calibration(phrase: String) {
