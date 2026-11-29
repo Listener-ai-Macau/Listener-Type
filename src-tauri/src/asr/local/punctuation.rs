@@ -1,7 +1,7 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::ptr::NonNull;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{anyhow, Context, Result};
 use libloading::Library;
@@ -176,29 +176,21 @@ fn punctuation_model_path() -> Option<std::path::PathBuf> {
         .filter(|path| path.is_file())
 }
 
-static PUNCTUATION: Mutex<Option<Punctuation>> = Mutex::new(None);
-
-pub(crate) async fn release_punctuation() {
-    let _ = tokio::task::spawn_blocking(|| drop(PUNCTUATION.lock().take())).await;
+#[derive(Default)]
+struct PunctuationSlot {
+    model: Option<Punctuation>,
+    warmup: Option<Arc<()>>,
 }
 
-pub(crate) async fn restore_chinese_punctuation(text: String, preview: bool) -> String {
-    if !text.chars().any(is_chinese) || text.chars().take(MAX_CHARS + 1).count() > MAX_CHARS {
-        return text;
-    }
-    let work = text.clone();
-    match tokio::task::spawn_blocking(move || {
-        let mut slot = PUNCTUATION.lock();
-        if slot.is_none() {
+impl PunctuationSlot {
+    fn ensure_model(&mut self) -> Option<&Punctuation> {
+        self.warmup = None;
+        if self.model.is_none() && LOAD_FAILED.get().is_none() {
             let path = punctuation_model_path()?;
-            static LOAD_FAILED: OnceLock<()> = OnceLock::new();
-            if LOAD_FAILED.get().is_some() {
-                return None;
-            }
             match Punctuation::open(&path) {
                 Ok(model) => {
                     log::info!("[local-punctuation] verified Chinese model loaded");
-                    *slot = Some(model);
+                    self.model = Some(model);
                 }
                 Err(error) => {
                     let _ = LOAD_FAILED.set(());
@@ -206,7 +198,64 @@ pub(crate) async fn restore_chinese_punctuation(text: String, preview: bool) -> 
                 }
             }
         }
-        let prediction = slot.as_ref()?.propose(&work).ok()?;
+        self.model.as_ref()
+    }
+
+    fn complete_preview_warmup(&mut self, request: &Arc<()>) {
+        if self.warmup.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, request)) {
+            let _ = self.ensure_model();
+        }
+    }
+}
+
+static PUNCTUATION: Mutex<PunctuationSlot> = Mutex::new(PunctuationSlot {
+    model: None,
+    warmup: None,
+});
+static LOAD_FAILED: OnceLock<()> = OnceLock::new();
+
+pub(crate) async fn release_punctuation() {
+    let _ = tokio::task::spawn_blocking(|| {
+        let released = std::mem::take(&mut *PUNCTUATION.lock());
+        drop(released);
+    }).await;
+}
+
+fn warmup_for_preview(slot: &mut PunctuationSlot) {
+    if slot.warmup.is_some() || LOAD_FAILED.get().is_some() {
+        return;
+    }
+
+    let request = Arc::new(());
+    slot.warmup = Some(Arc::clone(&request));
+    // The recording can keep showing text while the optional model is prepared.
+    let _worker = tokio::task::spawn_blocking(move || {
+        // A final formatter or resource release can supersede a queued warmup.
+        PUNCTUATION.lock().complete_preview_warmup(&request);
+    });
+}
+
+pub(crate) async fn restore_chinese_punctuation(text: String, preview: bool) -> String {
+    if !text.chars().any(is_chinese) || text.chars().take(MAX_CHARS + 1).count() > MAX_CHARS {
+        return text;
+    }
+    if preview {
+        let Some(mut slot) = PUNCTUATION.try_lock() else {
+            return text;
+        };
+        if slot.model.is_none() {
+            warmup_for_preview(&mut slot);
+            return text;
+        }
+    }
+
+    let work = text.clone();
+    match tokio::task::spawn_blocking(move || {
+        let prediction = if preview {
+            PUNCTUATION.try_lock()?.model.as_ref()?.propose(&work)
+        } else {
+            PUNCTUATION.lock().ensure_model()?.propose(&work)
+        }.ok()?;
         Some(merge_punctuation(&work, &prediction, preview))
     })
     .await
@@ -247,6 +296,68 @@ mod tests {
             merge_punctuation("你看行吗？", "你看行吗。", true),
             "你看行吗？"
         );
+    }
+
+    #[tokio::test]
+    async fn local_punctuation_preview_keeps_text_when_formatter_is_busy() {
+        // Simulate initialization or formatting that is already in progress.
+        let slot = PUNCTUATION.lock();
+        let source = "你好现在有用吗".to_string();
+        let preview = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            restore_chinese_punctuation(source.clone(), true),
+        ).await;
+        drop(slot);
+        assert_eq!(preview.expect("preview waited for the formatter"), source);
+    }
+
+    #[test]
+    fn local_punctuation_released_or_superseded_warmup_cannot_reload() {
+        let earlier = Arc::new(());
+        let current = Arc::new(());
+        let mut slot = PunctuationSlot {
+            model: None,
+            warmup: Some(Arc::clone(&current)),
+        };
+        slot.complete_preview_warmup(&earlier);
+        assert!(Arc::ptr_eq(slot.warmup.as_ref().unwrap(), &current));
+
+        drop(std::mem::take(&mut slot));
+        slot.complete_preview_warmup(&current);
+        assert!(slot.model.is_none());
+        assert!(slot.warmup.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the verified optional CT-Transformer model in the local cache"]
+    async fn local_punctuation_cold_preview_emits_text_and_warms_for_the_next_preview() {
+        use std::time::Duration;
+
+        punctuation_model_path().expect("provide the real CT-Transformer fixture");
+        release_punctuation().await;
+
+        let raw = "你好现在有用吗就是在这个预览那些东西能出得来吗".to_string();
+        assert_eq!(restore_chinese_punctuation(raw.clone(), true).await, raw);
+
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if PUNCTUATION.try_lock().is_some_and(|slot| slot.model.is_some()) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("the scheduled preview warmup did not finish");
+
+        let preview = restore_chinese_punctuation(raw.clone(), true).await;
+        let final_text = restore_chinese_punctuation(raw.clone(), false).await;
+        let writing = |text: &str| -> String {
+            text.chars().filter(|ch| !is_model_punctuation(*ch)).collect()
+        };
+        assert_ne!(preview, raw);
+        assert_eq!(writing(&preview), raw);
+        assert_eq!(writing(&final_text), raw);
+        assert_eq!(final_text.strip_suffix('？'), Some(preview.as_str()));
+        release_punctuation().await;
     }
 
     #[test]
