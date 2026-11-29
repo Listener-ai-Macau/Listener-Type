@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::Foundation::{HWND, LPARAM, RPC_E_CHANGED_MODE, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -15,7 +15,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_ValuePatternId, UIA_PATTERN_ID, UIA_DocumentControlTypeId, UIA_IsReadOnlyAttributeId,
     TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End, TextUnit_Character, TextUnit_Line,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetClassNameW, GetForegroundWindow, IsWindowUnicode, SendMessageTimeoutW,
+    GA_ROOT, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT,
+};
 use super::FocusedInputState;
 
 const PASTE_SELECTION_LIMIT: usize = 8_192;
@@ -203,8 +206,113 @@ fn focused_input_state(control: UIA_CONTROLTYPE_ID, keyboard_focusable: Option<b
     }
 }
 
+#[derive(Clone)]
+enum PasteRangeReader {
+    Automation(IUIAutomationTextPattern),
+    Win32Edit(Win32Edit),
+}
+
+#[derive(Clone, Copy)]
+struct Win32Edit(HWND);
+
+struct Win32EditSnapshot {
+    document: String,
+    selection: std::ops::Range<usize>,
+}
+
+impl Win32EditSnapshot {
+    fn selection(&self) -> &str {
+        &self.document[self.selection.clone()]
+    }
+}
+
+fn utf16_offset(document: &str, position: usize) -> Option<usize> {
+    let mut units = 0;
+    for (offset, ch) in document.char_indices() {
+        if units == position { return Some(offset); }
+        units += ch.len_utf16();
+        if units > position { return None; }
+    }
+    (units == position).then_some(document.len())
+}
+
+impl Win32Edit {
+    // Standard Edit exposes its selection through window messages even when
+    // the accessibility proxy provides only a Value pattern.
+    const GET_TEXT_LENGTH: u32 = 0x000E;
+    const GET_SELECTION: u32 = 0x00B0;
+    const SET_SELECTION: u32 = 0x00B1;
+    const MESSAGE_TIMEOUT_MS: u32 = 50;
+
+    fn from_element(element: &IUIAutomationElement, target: usize) -> Option<Self> {
+        let hwnd = unsafe {
+            if element.CurrentControlType().ok()? != UIA_EditControlTypeId
+                || element.CurrentIsPassword().ok()?.as_bool() {
+                return None;
+            }
+            element.CurrentNativeWindowHandle().ok()?
+        };
+        let edit = Self(hwnd);
+        edit.belongs_to(target).then_some(edit)
+    }
+
+    fn belongs_to(self, target: usize) -> bool {
+        if self.0.0.is_null() { return false; }
+        let mut class_name = [0; 16];
+        unsafe {
+            IsWindowUnicode(self.0).as_bool()
+                && GetAncestor(self.0, GA_ROOT).0 as usize == target
+                && GetClassNameW(self.0, &mut class_name) == 4
+                && class_name[..4] == [b'E' as u16, b'd' as u16, b'i' as u16, b't' as u16]
+        }
+    }
+
+    fn message(self, message: u32, wparam: usize, lparam: isize) -> Result<usize, String> {
+        let mut result = 0;
+        let status = unsafe {
+            SendMessageTimeoutW(self.0, message, WPARAM(wparam), LPARAM(lparam),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, Self::MESSAGE_TIMEOUT_MS,
+                Some(&mut result))
+        };
+        if status.0 == 0 { return Err("standard Edit range message unavailable".into()); }
+        Ok(result)
+    }
+
+    fn selection(self) -> Result<(usize, usize), String> {
+        let packed = self.message(Self::GET_SELECTION, 0, 0)? as u32;
+        if packed == u32::MAX {
+            return Err("standard Edit selection exceeds packed Win32 range".into());
+        }
+        Ok(((packed & 0xffff) as usize, (packed >> 16) as usize))
+    }
+
+    fn snapshot(self, read_document: impl Fn() -> Result<String, String>) -> Result<Win32EditSnapshot, String> {
+        let before = self.selection()?;
+        let document = read_document()?;
+        let native_length = self.message(Self::GET_TEXT_LENGTH, 0, 0)?;
+        if native_length != document.encode_utf16().count() || self.selection()? != before
+            || read_document()? != document || self.selection()? != before
+        {
+            return Err("standard Edit document or selection changed during readback".into());
+        }
+        let (start, end) = before;
+        if start > end || end - start > PASTE_SELECTION_LIMIT {
+            return Err("standard Edit selection is outside a complete UTF-16 range".into());
+        }
+        let start = utf16_offset(&document, start)
+            .ok_or_else(|| "standard Edit selection splits a UTF-16 character".to_owned())?;
+        let end = utf16_offset(&document, end)
+            .ok_or_else(|| "standard Edit selection splits a UTF-16 character".to_owned())?;
+        Ok(Win32EditSnapshot { document, selection: start..end })
+    }
+
+    fn select(self, start: usize, end: usize) -> Result<(), String> {
+        self.message(Self::SET_SELECTION, start, end as isize).map(|_| ())
+    }
+}
+
 pub(crate) struct WindowsSelectionReader {
-    pattern: IUIAutomationTextPattern,
+    range_reader: PasteRangeReader,
     focused: IUIAutomationElement,
     automation: IUIAutomation,
     target_hwnd: usize,
@@ -327,19 +435,50 @@ impl WindowsSelectionReader {
                 return Err(format!("focused control is not an editable text field: role={} readonly={read_only:?} enabled={enabled:?} text={text:?} value={value:?}", control.0));
             }
         }
-        let pattern: IUIAutomationTextPattern = match document_pattern {
-            Some(pattern) => pattern,
-            None => unsafe { focused.GetCurrentPatternAs(UIA_TextPatternId) }
-                .map_err(|err| format!("focused editor has no safe selection readback: {err}"))?,
+        let pattern: Result<IUIAutomationTextPattern, _> = match document_pattern {
+            Some(pattern) => Ok(pattern),
+            None => unsafe { focused.GetCurrentPatternAs(UIA_TextPatternId) },
+        };
+        let range_reader = match pattern {
+            Ok(pattern) => PasteRangeReader::Automation(pattern),
+            Err(err) if require_editable && bounded && allow_document_receipt
+                && *state == FocusedInputState::Editable =>
+            {
+                let edit = Win32Edit::from_element(&focused, target_hwnd)
+                    .ok_or_else(|| format!("focused editor has no safe selection readback: {err}"))?;
+                PasteRangeReader::Win32Edit(edit)
+            }
+            Err(err) => return Err(format!("focused editor has no safe selection readback: {err}")),
         };
         Ok(Self {
             _apartment: apartment,
-            pattern,
+            range_reader,
             focused,
             automation,
             target_hwnd,
             paste_observation_only,
         })
+    }
+
+    fn text_pattern(&self) -> Result<&IUIAutomationTextPattern, String> {
+        match &self.range_reader {
+            PasteRangeReader::Automation(pattern) => Ok(pattern),
+            PasteRangeReader::Win32Edit(_) => Err("standard Edit uses native selection".into()),
+        }
+    }
+
+    fn win32_edit(&self) -> Option<Win32Edit> {
+        match self.range_reader {
+            PasteRangeReader::Win32Edit(edit) => Some(edit),
+            PasteRangeReader::Automation(_) => None,
+        }
+    }
+
+    fn win32_edit_snapshot(&self, edit: Win32Edit) -> Result<Win32EditSnapshot, String> {
+        if !self.is_current() { return Err("standard Edit target changed".into()); }
+        let snapshot = edit.snapshot(|| self.paste_value())?;
+        if !self.is_current() { return Err("standard Edit target changed during readback".into()); }
+        Ok(snapshot)
     }
 
     /// Reuse only this thread's bounded native interface, never its old text.
@@ -350,14 +489,14 @@ impl WindowsSelectionReader {
         let apartment = if init.is_ok() { ComApartment(true) }
             else if init == RPC_E_CHANGED_MODE { ComApartment(false) }
             else { return Err(format!("accessibility COM duplication failed: {init}")); };
-        Ok(Self { pattern: self.pattern.clone(), focused: self.focused.clone(),
+        Ok(Self { range_reader: self.range_reader.clone(), focused: self.focused.clone(),
             automation: self.automation.clone(), target_hwnd: self.target_hwnd,
             paste_observation_only: self.paste_observation_only, _apartment: apartment })
     }
 
     pub(crate) fn read_selected_text(&self) -> Result<String, String> {
         for _ in 0..8 {
-            let ranges = unsafe { self.pattern.GetSelection() }
+            let ranges = unsafe { self.text_pattern()?.GetSelection() }
                 .map_err(|err| format!("accessibility selection unavailable: {err}"))?;
             if unsafe { ranges.Length() }
                 .map_err(|err| format!("accessibility selection length unavailable: {err}"))?
@@ -379,7 +518,7 @@ impl WindowsSelectionReader {
     }
 
     pub(crate) fn read_document_text(&self) -> Result<String, String> {
-        let range = unsafe { self.pattern.DocumentRange() }
+        let range = unsafe { self.text_pattern()?.DocumentRange() }
             .map_err(|err| format!("accessibility editor text unavailable: {err}"))?;
         // Some native empty Edit ranges return the accessible label from
         // GetText. Endpoint equality describes an empty range, not label text.
@@ -391,8 +530,13 @@ impl WindowsSelectionReader {
     }
 
     pub(crate) fn paste_snapshot(&self) -> Result<(String, String), String> {
+        if let Some(edit) = self.win32_edit() {
+            let snapshot = self.win32_edit_snapshot(edit)?;
+            let selection = snapshot.selection().to_owned();
+            return Ok((snapshot.document, selection));
+        }
         let document = self.bounded_document()?;
-        let ranges = unsafe { self.pattern.GetSelection() }.map_err(|err| err.to_string())?;
+        let ranges = unsafe { self.text_pattern()?.GetSelection() }.map_err(|err| err.to_string())?;
         if unsafe { ranges.Length() }.map_err(|err| err.to_string())? != 1 {
             return Err("paste selection is not one contiguous range".into());
         }
@@ -402,7 +546,10 @@ impl WindowsSelectionReader {
     }
 
     pub(crate) fn bounded_document(&self) -> Result<String, String> {
-        let range = unsafe { self.pattern.DocumentRange() }
+        if let Some(edit) = self.win32_edit() {
+            return self.win32_edit_snapshot(edit).map(|snapshot| snapshot.document);
+        }
+        let range = unsafe { self.text_pattern()?.DocumentRange() }
             .map_err(|err| format!("accessibility editor text unavailable: {err}"))?;
         read_paste_document_range(&range)
     }
@@ -462,6 +609,9 @@ impl WindowsSelectionReader {
 
     pub(crate) fn revisable_document_agrees(&self, document: &str) -> Result<bool, String> {
         if self.paste_observation_only { return Ok(false); }
+        if let Some(edit) = self.win32_edit() {
+            return Ok(self.win32_edit_snapshot(edit)?.document == document);
+        }
         let value: IUIAutomationValuePattern = unsafe { self.focused.GetCurrentPatternAs(UIA_ValuePatternId) }
             .map_err(|error| error.to_string())?;
         let value = unsafe { value.CurrentValue() }.map_err(|error| error.to_string())?;
@@ -471,14 +621,23 @@ impl WindowsSelectionReader {
     }
 
     pub(crate) fn expected_document_after_paste(&self, before: &(String, String), payload: &str) -> Result<String, String> {
+        if let Some(edit) = self.win32_edit() {
+            let snapshot = self.win32_edit_snapshot(edit)?;
+            if snapshot.document != before.0 || snapshot.selection() != before.1 {
+                return Err("standard Edit selection changed".into());
+            }
+            let selection = snapshot.selection;
+            return super::native_edit_result(&before.0, &before.1, &snapshot.document[..selection.start],
+                &snapshot.document[selection.end..], payload);
+        }
         if self.paste_snapshot()? != *before { return Err("paste selection changed".into()); }
         unsafe {
-            let selections = self.pattern.GetSelection().map_err(|e| e.to_string())?;
+            let selections = self.text_pattern()?.GetSelection().map_err(|e| e.to_string())?;
             if selections.Length().map_err(|e| e.to_string())? != 1 {
                 return Err("paste selection is not contiguous".into());
             }
             let selection = selections.GetElement(0).map_err(|e| e.to_string())?;
-            let document = self.pattern.DocumentRange().map_err(|e| e.to_string())?;
+            let document = self.text_pattern()?.DocumentRange().map_err(|e| e.to_string())?;
             let prefix = document.Clone().map_err(|e| e.to_string())?;
             prefix.MoveEndpointByRange(TextPatternRangeEndpoint_End, &selection, TextPatternRangeEndpoint_Start)
                 .map_err(|e| e.to_string())?;
@@ -523,7 +682,14 @@ impl WindowsSelectionReader {
                 }
                 let value: Option<IUIAutomationValuePattern> = self.focused.GetCurrentPatternAs(UIA_ValuePatternId).ok();
                 let value_read_only = value.as_ref().and_then(|v| v.CurrentIsReadOnly().ok()).map(|v| v.as_bool());
-                return Ok(combined_read_only(value_read_only, text_pattern_read_only(&self.pattern)) == Some(false));
+                return Ok(combined_read_only(value_read_only, text_pattern_read_only(self.text_pattern()?)) == Some(false));
+            }
+            if let Some(edit) = self.win32_edit() {
+                if !edit.belongs_to(self.target_hwnd)
+                    || self.focused.CurrentNativeWindowHandle().map_err(|error| error.to_string())? != edit.0
+                    || self.focused.CurrentIsPassword().map_err(|error| error.to_string())?.as_bool() {
+                    return Ok(false);
+                }
             }
             let value: IUIAutomationValuePattern = self.focused.GetCurrentPatternAs(UIA_ValuePatternId)
                 .map_err(|error| error.to_string())?;
@@ -537,8 +703,20 @@ impl WindowsSelectionReader {
         if self.paste_observation_only { return Err("paste observation does not grant native selection mutation".into()); }
         if expected.is_empty() || !self.is_current() || self.paste_snapshot()? != (document.into(), String::new())
             || !self.caret_at_end()? { return Err("session editor changed".into()); }
+        if let Some(edit) = self.win32_edit() {
+            let prefix = document.strip_suffix(expected)
+                .ok_or_else(|| "session suffix is not an exact native range".to_owned())?;
+            if !self.is_current() || self.paste_snapshot()? != (document.into(), String::new()) {
+                return Err("session editor changed".into());
+            }
+            edit.select(prefix.encode_utf16().count(), document.encode_utf16().count())?;
+            if !self.is_current() || self.paste_snapshot()? != (document.into(), expected.into()) {
+                return Err("session selection changed".into());
+            }
+            return Ok(());
+        }
         unsafe {
-            let selection = self.pattern.GetSelection().map_err(|e| e.to_string())?
+            let selection = self.text_pattern()?.GetSelection().map_err(|e| e.to_string())?
                 .GetElement(0).map_err(|e| e.to_string())?;
             let range = selection.Clone().map_err(|e| e.to_string())?;
             range.MoveEndpointByUnit(TextPatternRangeEndpoint_Start,
@@ -563,7 +741,7 @@ impl WindowsSelectionReader {
         if !self.is_current() {
             return None;
         }
-        let caret = PasteAppendCaret::read(&self.pattern)?;
+        let caret = PasteAppendCaret::read(self.text_pattern().ok()?)?;
         self.is_current().then_some(caret)
     }
 
@@ -580,8 +758,12 @@ impl WindowsSelectionReader {
     }
 
     pub(crate) fn caret_at_end(&self) -> Result<bool, String> {
+        if let Some(edit) = self.win32_edit() {
+            let snapshot = self.win32_edit_snapshot(edit)?;
+            return Ok(snapshot.selection.is_empty() && snapshot.selection.end == snapshot.document.len());
+        }
         unsafe {
-            let ranges = self.pattern.GetSelection().map_err(|err| err.to_string())?;
+            let ranges = self.text_pattern()?.GetSelection().map_err(|err| err.to_string())?;
             if ranges.Length().map_err(|err| err.to_string())? != 1 {
                 return Ok(false);
             }
@@ -590,7 +772,7 @@ impl WindowsSelectionReader {
                 .map_err(|err| err.to_string())? != 0 {
                 return Ok(false);
             }
-            let tail = self.pattern.DocumentRange().map_err(|err| err.to_string())?;
+            let tail = self.text_pattern()?.DocumentRange().map_err(|err| err.to_string())?;
             tail.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &selection, TextPatternRangeEndpoint_End)
                 .map_err(|err| err.to_string())?;
             if tail.CompareEndpoints(TextPatternRangeEndpoint_Start, &tail, TextPatternRangeEndpoint_End)
