@@ -969,8 +969,15 @@ enum ActiveHeartbeatRecovery {
     #[default]
     None,
     AwaitingPcm { session_id: u32, failed_at: Instant },
-    ProbeQueued { session_id: u32, failed_at: Instant },
-    Probing { session_id: u32, failed_at: Instant },
+    ProbeQueued(HeartbeatRecheck),
+    Probing(HeartbeatRecheck),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeartbeatRecheck {
+    session_id: u32,
+    failed_at: Instant,
+    clean_stop_seen: bool,
 }
 
 impl ActiveHeartbeatRecovery {
@@ -982,31 +989,82 @@ impl ActiveHeartbeatRecovery {
             *self = Self::None;
             return false;
         }
-        *self = Self::ProbeQueued { session_id: expected, failed_at };
+        *self = Self::ProbeQueued(HeartbeatRecheck {
+            session_id: expected,
+            failed_at,
+            clean_stop_seen: false,
+        });
         true
     }
 
     fn begin_probe(&mut self) -> bool {
-        let Self::ProbeQueued { session_id, failed_at } = *self else {
+        let Self::ProbeQueued(recheck) = *self else {
             return false;
         };
-        *self = Self::Probing { session_id, failed_at };
+        *self = Self::Probing(recheck);
         true
+    }
+
+    fn retry_preempted_probe(&mut self, link_active: bool, now: Instant) -> bool {
+        let Self::Probing(recheck) = *self else {
+            return false;
+        };
+        if !link_active || now >= recheck.failed_at + ACTIVE_CAPTURE_LINK_RECOVERY_TIMEOUT {
+            *self = Self::None;
+            return false;
+        }
+        *self = Self::ProbeQueued(recheck);
+        true
+    }
+
+    fn keep_recheck_after_clean_stop(
+        &mut self,
+        session_id: Option<u32>,
+        link_active: bool,
+        now: Instant,
+    ) -> bool {
+        let (Self::ProbeQueued(recheck) | Self::Probing(recheck)) = self else {
+            return false;
+        };
+        if !link_active || now >= recheck.failed_at + ACTIVE_CAPTURE_LINK_RECOVERY_TIMEOUT {
+            return false;
+        }
+        // A complete terminal hands off the recheck to this notify generation.
+        // The collector can reset and receive the next recording immediately.
+        if session_id == Some(recheck.session_id) {
+            recheck.clean_stop_seen = true;
+        }
+        recheck.clean_stop_seen
+    }
+
+    fn clean_stop_recheck_deadline(&self) -> Option<Instant> {
+        match self {
+            Self::ProbeQueued(recheck) | Self::Probing(recheck) if recheck.clean_stop_seen => {
+                Some(recheck.failed_at + ACTIVE_CAPTURE_LINK_RECOVERY_TIMEOUT)
+            }
+            _ => None,
+        }
     }
 
     fn finish_probe(
         &mut self,
         session_id: Option<u32>,
         link_active: bool,
+        now: Instant,
     ) -> Option<Instant> {
-        let Self::Probing { session_id: expected, failed_at } = std::mem::take(self) else {
+        let Self::Probing(recheck) = std::mem::take(self) else {
             return None;
         };
-        (link_active && session_id == Some(expected)).then_some(failed_at)
+        let attributed = if recheck.clean_stop_seen {
+            now < recheck.failed_at + ACTIVE_CAPTURE_LINK_RECOVERY_TIMEOUT
+        } else {
+            session_id == Some(recheck.session_id)
+        };
+        (link_active && attributed).then_some(recheck.failed_at)
     }
 
     fn invalidate(&mut self) -> bool {
-        matches!(std::mem::take(self), Self::ProbeQueued { .. } | Self::Probing { .. })
+        matches!(std::mem::take(self), Self::ProbeQueued(_) | Self::Probing(_))
     }
 }
 
@@ -1022,8 +1080,8 @@ fn heartbeat_recovery_requires_new_pcm_and_one_matching_control_receipt() {
     assert!(!recovery.admit_pcm(Some(42), true));
     assert!(recovery.begin_probe());
     assert!(!recovery.begin_probe());
-    assert_eq!(recovery.finish_probe(Some(42), true), Some(failed_at));
-    assert_eq!(recovery.finish_probe(Some(42), true), None);
+    assert_eq!(recovery.finish_probe(Some(42), true, failed_at), Some(failed_at));
+    assert_eq!(recovery.finish_probe(Some(42), true, failed_at), None);
 
     for (session_id, active) in [(Some(41), true), (Some(42), false), (None, true)] {
         let mut recovery = awaiting();
@@ -1033,7 +1091,7 @@ fn heartbeat_recovery_requires_new_pcm_and_one_matching_control_receipt() {
         let mut recovery = awaiting();
         assert!(recovery.admit_pcm(Some(42), true));
         assert!(recovery.begin_probe());
-        assert_eq!(recovery.finish_probe(session_id, active), None);
+        assert_eq!(recovery.finish_probe(session_id, active, failed_at), None);
     }
 
     let mut recovery = awaiting();
@@ -1041,7 +1099,59 @@ fn heartbeat_recovery_requires_new_pcm_and_one_matching_control_receipt() {
     assert!(recovery.begin_probe());
     assert!(recovery.invalidate());
     assert!(!recovery.begin_probe());
-    assert_eq!(recovery.finish_probe(Some(42), true), None);
+    assert_eq!(recovery.finish_probe(Some(42), true, failed_at), None);
+}
+
+#[cfg(test)]
+#[test]
+fn heartbeat_recovery_waits_for_same_gatt_after_clean_stop_without_holding_audio() {
+    let failure = Instant::now();
+    let audio_returns = failure + Duration::from_millis(2);
+    let terminal = failure + Duration::from_millis(395);
+    let receipt = failure + Duration::from_millis(530);
+    let deadline = failure + ACTIVE_CAPTURE_LINK_RECOVERY_TIMEOUT;
+
+    for started_before_stop in [false, true] {
+        let armed = || {
+            let mut recovery = ActiveHeartbeatRecovery::AwaitingPcm { session_id: 42, failed_at: failure };
+            assert!(recovery.admit_pcm(Some(42), true));
+            if started_before_stop {
+                assert!(recovery.begin_probe());
+            }
+            recovery
+        };
+
+        let mut pending = armed();
+        assert!(!pending.keep_recheck_after_clean_stop(Some(99), true, audio_returns));
+        assert!(!pending.keep_recheck_after_clean_stop(Some(42), false, terminal));
+        assert!(pending.keep_recheck_after_clean_stop(Some(42), true, terminal));
+        assert_eq!(pending.clean_stop_recheck_deadline(), Some(deadline));
+        if !started_before_stop {
+            assert!(pending.begin_probe());
+        }
+        assert!(pending.retry_preempted_probe(true, terminal));
+        assert!(!pending.retry_preempted_probe(true, terminal));
+        // The new collector may already own the next segment when the same
+        // connection returns the write-with-response. No reopening is needed.
+        assert!(pending.begin_probe());
+        assert_eq!(pending.finish_probe(Some(43), true, receipt), Some(failure));
+        assert_eq!(pending.clean_stop_recheck_deadline(), None);
+
+        let mut expired = armed();
+        assert!(expired.keep_recheck_after_clean_stop(Some(42), true, terminal));
+        if !started_before_stop {
+            assert!(expired.begin_probe());
+        }
+        assert_eq!(expired.finish_probe(None, true, deadline), None);
+
+        let mut lost = armed();
+        assert!(lost.keep_recheck_after_clean_stop(Some(42), true, terminal));
+        if !started_before_stop {
+            assert!(lost.begin_probe());
+        }
+        assert!(lost.invalidate());
+        assert_eq!(lost.finish_probe(None, true, receipt), None);
+    }
 }
 
 fn capture_link_status(
@@ -1376,6 +1486,7 @@ fn capture_notification_events_until_cancelled_impl(
     let mut consecutive_type_heartbeat_failures = 0u32;
     let mut latest_segment_pcm: Option<(u32, Instant)> = None;
     let mut heartbeat_recovery = ActiveHeartbeatRecovery::default();
+    let mut refresh_deferred_at_clean_stop = false;
     let mut next_pipeline_snapshot_at = Instant::now();
     loop {
         cleanup.poll_audio_control_requests(&control_rx);
@@ -1388,11 +1499,14 @@ fn capture_notification_events_until_cancelled_impl(
                 );
             }
             Some(BackgroundTypeControlKind::HeartbeatRecheck) => {
-                heartbeat_recovery.invalidate();
-                cleanup.mark_control_readiness(CaptureControlState::Quarantined);
-                log::info!(
-                    "[embedded-ble] capture #{capture_id}: control recheck preempted by recording control; fresh GATT required"
-                );
+                if heartbeat_recovery.retry_preempted_probe(capture_link_is_active(&cleanup), now) {
+                    next_type_heartbeat = Some(now);
+                    log::info!(
+                        "[embedded-ble] capture #{capture_id}: GATT recheck rescheduled after priority recording control"
+                    );
+                } else {
+                    cleanup.mark_control_readiness(CaptureControlState::Quarantined);
+                }
             }
             _ => {}
         }
@@ -1445,6 +1559,7 @@ fn capture_notification_events_until_cancelled_impl(
                 let proof = heartbeat_recovery.finish_probe(
                     collector.stats().session_id,
                     capture_link_is_active(&cleanup),
+                    now,
                 );
                 if proof.is_none() && outcome.is_ok() {
                     outcome = Err("heartbeat recheck completed after the capture or link changed".into());
@@ -1515,6 +1630,7 @@ fn capture_notification_events_until_cancelled_impl(
             } else {
                 if let Some(failed_at) = recheck_started {
                     notify_refresh_required_after_link_recovery = false;
+                    refresh_deferred_at_clean_stop = false;
                     log::info!(
                         "[embedded-ble] capture #{capture_id}: acknowledged heartbeat recheck after {} ms; retaining GATT target (session_id={:?})",
                         now.saturating_duration_since(failed_at).as_millis(),
@@ -1562,6 +1678,24 @@ fn capture_notification_events_until_cancelled_impl(
                     .is_some_and(|handoff| handoff.load(Ordering::SeqCst)),
             );
             return Ok(());
+        }
+        if refresh_deferred_at_clean_stop {
+            if heartbeat_recovery
+                .clean_stop_recheck_deadline()
+                .is_some_and(|deadline| now >= deadline)
+            {
+                heartbeat_recovery.invalidate();
+                cleanup.mark_control_readiness(CaptureControlState::Quarantined);
+                log::warn!("[embedded-ble] capture #{capture_id}: GATT recheck budget exhausted after a clean STOP");
+            }
+            if heartbeat_recovery.clean_stop_recheck_deadline().is_none()
+                && !collector_has_active_recoverable_session(&collector)
+            {
+                log::warn!("[embedded-ble] capture #{capture_id}: GATT recheck ended without a receipt after a clean STOP; reopening notify");
+                cleanup.defer_type_heartbeat_bye_until_processing_done();
+                cleanup.disable_notify();
+                return Ok(());
+            }
         }
         if deadline.is_some_and(|deadline| now >= deadline) {
             cleanup.log_embedded_audio_status_snapshot("capture timeout");
@@ -1649,6 +1783,7 @@ fn capture_notification_events_until_cancelled_impl(
             ec11_recovery_prepare_disconnect_deadline,
             ec11_recovery_disconnect_deadline,
             cleanup.pending_audio_control_deadline(),
+            heartbeat_recovery.clean_stop_recheck_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -2004,15 +2139,30 @@ fn capture_notification_events_until_cancelled_impl(
                     notify_refresh_required_after_link_recovery,
                     terminal_behavior,
                 ) {
-                    log::warn!(
-                        "[embedded-ble] capture #{capture_id}: recovered link completed its preserved recording; reopening a fresh notify/GATT target before the next recording (session_id={:?}, pcm_bytes={}, packets={})",
+                    if heartbeat_recovery.keep_recheck_after_clean_stop(
                         stats.session_id,
-                        stats.received_pcm_bytes,
-                        stats.received_packet_count
-                    );
-                    cleanup.defer_type_heartbeat_bye_until_processing_done();
-                    cleanup.disable_notify();
-                    return Ok(());
+                        capture_link_is_active(&cleanup),
+                        Instant::now(),
+                    ) {
+                        refresh_deferred_at_clean_stop = true;
+                        log::info!(
+                            "[embedded-ble] capture #{capture_id}: clean STOP while GATT recheck is pending; retaining notify (session_id={:?}, packets={})",
+                            stats.session_id,
+                            stats.received_packet_count
+                        );
+                    } else {
+                        log::warn!(
+                            "[embedded-ble] capture #{capture_id}: recovered link completed its preserved recording; reopening a fresh notify/GATT target before the next recording (session_id={:?}, pcm_bytes={}, packets={})",
+                            stats.session_id,
+                            stats.received_pcm_bytes,
+                            stats.received_packet_count
+                        );
+                        cleanup.defer_type_heartbeat_bye_until_processing_done();
+                        cleanup.disable_notify();
+                        return Ok(());
+                    }
+                } else {
+                    heartbeat_recovery.invalidate();
                 }
                 log::info!(
                     "[embedded-ble] capture #{capture_id}: complete session received; keeping notify open for background listener (session_id={:?}, pcm_bytes={}, packets={})",
@@ -2020,7 +2170,6 @@ fn capture_notification_events_until_cancelled_impl(
                     stats.received_pcm_bytes,
                     stats.received_packet_count
                 );
-                heartbeat_recovery.invalidate();
                 collector.reset();
                 stop_drain_deadline = None;
                 continue;
