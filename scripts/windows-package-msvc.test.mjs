@@ -194,6 +194,7 @@ assert.doesNotMatch(script, /APPDATA[\s\S]{0,240}Remove-Item|Remove-Item[\s\S]{0
 assert.doesNotMatch(ciWorkflow, /windows-ime-install-smoke\.ps1/, "release CI does not run the interactive TSF install smoke");
 assert.match(ciWorkflow, /node scripts\/windows-package-msvc\.test\.mjs/, "release CI should run the static packaging guard");
 assert.match(script, /if \(\$ReleaseBuildNumber -gt 0 -and !\$ExportOnly -and\s*\(\[string\]::IsNullOrWhiteSpace\(\$CompanionModelDirectory\) -or \[string\]::IsNullOrWhiteSpace\(\$SenseVoiceModelDirectory\)\)\) \{\s+throw /, "a numbered MSI must include both local models");
+assert.ok(script.indexOf("$ReleaseBuildNumber = $artifactBuild") < script.indexOf("A numbered Windows release requires"), "build numbers inferred from the output path must use the same model preflight");
 
 assert.match(script, /resources\/models\/companion-model-assets\.json/, "MSI staging should use the runtime's model asset manifest");
 assert.deepEqual(Object.keys(localModelManifest).sort(), ["companion-paraformer-large", "companion-sensevoice"]);

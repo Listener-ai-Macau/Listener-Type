@@ -23,6 +23,24 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$tauriRoot = Join-Path $appRoot "src-tauri"
+if ([string]::IsNullOrWhiteSpace($ArtifactsRoot)) {
+  $ArtifactsRoot = Join-Path $appRoot ".artifacts\windows-msvc"
+}
+if (-not [System.IO.Path]::IsPathRooted($ArtifactsRoot)) {
+  $ArtifactsRoot = Join-Path $appRoot $ArtifactsRoot
+}
+$ArtifactsRoot = [System.IO.Path]::GetFullPath($ArtifactsRoot)
+
+if ((Split-Path -Leaf $ArtifactsRoot) -match '-build([1-9][0-9]*)$') {
+  $artifactBuild = [int]$Matches[1]
+  if ($ReleaseBuildNumber -ne 0 -and $ReleaseBuildNumber -ne $artifactBuild) {
+    throw "Release build number does not match artifact directory."
+  }
+  $ReleaseBuildNumber = $artifactBuild
+}
+
 if ($ReleaseBuildNumber -gt 0 -and !$ExportOnly -and
     ([string]::IsNullOrWhiteSpace($CompanionModelDirectory) -or [string]::IsNullOrWhiteSpace($SenseVoiceModelDirectory))) {
   throw "A numbered Windows release requires -CompanionModelDirectory and -SenseVoiceModelDirectory so both local models work at first launch."
@@ -51,8 +69,6 @@ if ($env:NODE_TLS_REJECT_UNAUTHORIZED -eq "0") {
   Remove-Item Env:NODE_TLS_REJECT_UNAUTHORIZED -ErrorAction SilentlyContinue
 }
 
-$appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$tauriRoot = Join-Path $appRoot "src-tauri"
 $cargoTarget = $env:CARGO_TARGET_DIR
 if ([string]::IsNullOrWhiteSpace($cargoTarget)) {
   $cargoTarget = Join-Path $tauriRoot "target"
@@ -60,13 +76,6 @@ if ([string]::IsNullOrWhiteSpace($cargoTarget)) {
   $cargoTarget = Join-Path $tauriRoot $cargoTarget
 }
 $releaseRoot = Join-Path $cargoTarget "x86_64-pc-windows-msvc\release"
-if ([string]::IsNullOrWhiteSpace($ArtifactsRoot)) {
-  $ArtifactsRoot = Join-Path $appRoot ".artifacts\windows-msvc"
-}
-if (-not [System.IO.Path]::IsPathRooted($ArtifactsRoot)) {
-  $ArtifactsRoot = Join-Path $appRoot $ArtifactsRoot
-}
-$ArtifactsRoot = [System.IO.Path]::GetFullPath($ArtifactsRoot)
 
 function Add-PathEntry($PathEntry) {
   if ([string]::IsNullOrWhiteSpace($PathEntry) -or -not (Test-Path $PathEntry)) {
@@ -942,13 +951,6 @@ function Update-DesktopShortcut {
 Push-Location $appRoot
 $previousReleaseBuild = $env:VITE_APP_BUILD_NUMBER
 try {
-  if ((Split-Path -Leaf $ArtifactsRoot) -match '-build([1-9][0-9]*)$') {
-    $artifactBuild = [int]$Matches[1]
-    if ($ReleaseBuildNumber -ne 0 -and $ReleaseBuildNumber -ne $artifactBuild) {
-      throw "Release build number does not match artifact directory."
-    }
-    $ReleaseBuildNumber = $artifactBuild
-  }
   if ($ReleaseBuildNumber -gt 0) {
     $env:VITE_APP_BUILD_NUMBER = [string]$ReleaseBuildNumber
     Write-Host "[info] User-facing release identity: build$ReleaseBuildNumber"
