@@ -201,7 +201,7 @@ impl PunctuationSlot {
         self.model.as_ref()
     }
 
-    fn complete_preview_warmup(&mut self, request: &Arc<()>) {
+    fn complete_warmup(&mut self, request: &Arc<()>) {
         if self.warmup.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, request)) {
             let _ = self.ensure_model();
         }
@@ -221,42 +221,59 @@ pub(crate) async fn release_punctuation() {
     }).await;
 }
 
-fn warmup_for_preview(slot: &mut PunctuationSlot) {
+fn warmup_for_live_text(slot: &mut PunctuationSlot) {
     if slot.warmup.is_some() || LOAD_FAILED.get().is_some() {
         return;
     }
 
     let request = Arc::new(());
     slot.warmup = Some(Arc::clone(&request));
-    // The recording can keep showing text while the optional model is prepared.
+    // Live text can be displayed or written while the optional model is prepared.
     let _worker = tokio::task::spawn_blocking(move || {
         // A final formatter or resource release can supersede a queued warmup.
-        PUNCTUATION.lock().complete_preview_warmup(&request);
+        PUNCTUATION.lock().complete_warmup(&request);
     });
 }
 
+#[derive(Clone, Copy)]
+enum PunctuationUse {
+    Preview,
+    SealedPhrase,
+    Final,
+}
+
 pub(crate) async fn restore_chinese_punctuation(text: String, preview: bool) -> String {
+    let usage = if preview { PunctuationUse::Preview } else { PunctuationUse::Final };
+    format_chinese_punctuation(text, usage).await
+}
+
+pub(crate) async fn restore_chinese_phrase_punctuation(text: String) -> String {
+    format_chinese_punctuation(text, PunctuationUse::SealedPhrase).await
+}
+
+async fn format_chinese_punctuation(text: String, usage: PunctuationUse) -> String {
     if !text.chars().any(is_chinese) || text.chars().take(MAX_CHARS + 1).count() > MAX_CHARS {
         return text;
     }
-    if preview {
+    let wait_for_formatter = matches!(usage, PunctuationUse::Final);
+    if !wait_for_formatter {
         let Some(mut slot) = PUNCTUATION.try_lock() else {
             return text;
         };
         if slot.model.is_none() {
-            warmup_for_preview(&mut slot);
+            warmup_for_live_text(&mut slot);
             return text;
         }
     }
 
     let work = text.clone();
     match tokio::task::spawn_blocking(move || {
-        let prediction = if preview {
-            PUNCTUATION.try_lock()?.model.as_ref()?.propose(&work)
-        } else {
+        let prediction = if wait_for_formatter {
             PUNCTUATION.lock().ensure_model()?.propose(&work)
+        } else {
+            PUNCTUATION.try_lock()?.model.as_ref()?.propose(&work)
         }.ok()?;
-        Some(merge_punctuation(&work, &prediction, preview))
+        Some(merge_punctuation(&work, &prediction, matches!(usage, PunctuationUse::Preview)))
     })
     .await
     {
@@ -299,7 +316,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_punctuation_preview_keeps_text_when_formatter_is_busy() {
+    async fn local_punctuation_live_text_keeps_going_when_formatter_is_busy() {
         // Simulate initialization or formatting that is already in progress.
         let slot = PUNCTUATION.lock();
         let source = "你好现在有用吗".to_string();
@@ -307,8 +324,13 @@ mod tests {
             std::time::Duration::from_millis(100),
             restore_chinese_punctuation(source.clone(), true),
         ).await;
+        let phrase = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            restore_chinese_phrase_punctuation(source.clone()),
+        ).await;
         drop(slot);
         assert_eq!(preview.expect("preview waited for the formatter"), source);
+        assert_eq!(phrase.expect("sealed phrase waited for the formatter"), source);
     }
 
     #[test]
@@ -319,11 +341,11 @@ mod tests {
             model: None,
             warmup: Some(Arc::clone(&current)),
         };
-        slot.complete_preview_warmup(&earlier);
+        slot.complete_warmup(&earlier);
         assert!(Arc::ptr_eq(slot.warmup.as_ref().unwrap(), &current));
 
         drop(std::mem::take(&mut slot));
-        slot.complete_preview_warmup(&current);
+        slot.complete_warmup(&current);
         assert!(slot.model.is_none());
         assert!(slot.warmup.is_none());
     }
@@ -349,7 +371,9 @@ mod tests {
         }).await.expect("the scheduled preview warmup did not finish");
 
         let preview = restore_chinese_punctuation(raw.clone(), true).await;
+        let phrase = restore_chinese_phrase_punctuation(raw.clone()).await;
         let final_text = restore_chinese_punctuation(raw.clone(), false).await;
+        assert_eq!(phrase, final_text);
         let writing = |text: &str| -> String {
             text.chars().filter(|ch| !is_model_punctuation(*ch)).collect()
         };

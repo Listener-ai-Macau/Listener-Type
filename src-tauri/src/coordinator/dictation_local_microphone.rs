@@ -404,7 +404,7 @@ fn spawn_companion_phrase_delivery(
                         delivery.defer(phrase, Instant::now());
                         continue;
                     };
-                    let text = crate::asr::local::punctuation::restore_chinese_punctuation(text, false).await;
+                    let text = crate::asr::local::punctuation::restore_chinese_phrase_punctuation(text).await;
                     let text: Arc<str> = text.into();
                     phrase.text = Some(Arc::clone(&text));
                     text
