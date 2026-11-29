@@ -514,6 +514,13 @@ struct PasteObservation {
 }
 
 impl PasteObservation {
+    fn observe_value_consumption(&mut self) {
+        // ValuePattern proves that the previous shortcut was consumed. A
+        // slower TextPattern can still prove the exact range on the next edit.
+        self.consumed = true;
+        self.proof = Some(PasteReceiptProof::ValueReadback);
+    }
+
     fn observe(&mut self, before: &str, selected: &str, payload: &str, after: &str) {
         if self.consumed {
             return;
@@ -595,6 +602,34 @@ impl PasteReceipt {
         }
     }
 
+    fn needs_exact_document_after_value(&self, scope: &SessionPasteScope) -> bool {
+        self.observation.proof == Some(PasteReceiptProof::ValueReadback)
+            && self.observed_document.is_none()
+            && self.expected_session_document.is_some()
+            && !scope.previous_body.is_empty()
+            && self.session_body.as_ref().is_some_and(|(session, body)|
+                *session == scope.session_id && *body == scope.previous_body)
+    }
+
+    fn prove_exact_document_after_value(
+        &mut self,
+        scope: &SessionPasteScope,
+        document: &str,
+        selection: &str,
+        same_target: Option<bool>,
+        caret_end: Option<bool>,
+    ) {
+        if self.needs_exact_document_after_value(scope)
+            && same_target == Some(true)
+            && caret_end == Some(true)
+            && selection.is_empty()
+            && session_document_proves_range(self.expected_session_document.as_deref(),
+                &scope.previous_body, &self.payload, self.observation.proof, document, true)
+        {
+            self.observed_document = Some(document.to_owned());
+        }
+    }
+
     fn continuation_rejection(
         &self,
         scope: &SessionPasteScope,
@@ -660,8 +695,7 @@ impl PasteReceipt {
                         self.last_value_probe = Some(Instant::now());
                         if let Ok(value_after) = self.reader.as_ref().expect("reader checked").paste_value() {
                             if value_readback_proves_paste(value_before, selected, &self.payload, &value_after) {
-                                self.observation.consumed = true;
-                                self.observation.proof = Some(PasteReceiptProof::ValueReadback);
+                                self.observation.observe_value_consumption();
                                 value_receipt = true;
                             }
                         }
@@ -677,7 +711,7 @@ impl PasteReceipt {
                     self.observation.proof = None;
                 }
                 #[cfg(target_os = "windows")]
-                let caret_receipt = if !self.strict_session_edit && !value_receipt
+                let caret_receipt = if !self.strict_session_edit
                     && self.session_body.as_ref().is_some_and(|(_, body)| {
                         !self.observation.consumed || !session_document_proves_range(
                             self.expected_session_document.as_deref(), body, &self.payload,
@@ -700,10 +734,7 @@ impl PasteReceipt {
                     log::info!("[insertion] paste readback changed without receipt ticket={} shape={:?} before_lines={} after_lines={} payload_chars={}",
                         self.ticket, self.observation.last_shape, before.matches('\n').count(), after.matches('\n').count(), self.payload.chars().count());
                 }
-                if value_receipt {
-                    self.session_body = None;
-                    self.observed_document = None;
-                } else if self.observation.consumed && !caret_receipt {
+                if self.observation.consumed && !value_receipt && !caret_receipt {
                     let caret = self.reader.as_ref().and_then(|r| r.caret_at_end().ok());
                     self.observe_session_document(&after, caret);
                 }
@@ -931,6 +962,25 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                         before = Some(snapshot);
                         focus = crate::selection::FocusedInputState::Editable;
                         log::info!("[insertion] recovered fresh paste readback from same-session native editor after lookup failure");
+                    }
+                }
+                if let (Some(prior), Some(scope), Some(reader), Some((document, selection))) =
+                    (paste_receipt.as_mut(), scope.as_ref(), reader.as_ref(), before.as_ref())
+                {
+                    if prior.needs_exact_document_after_value(scope) && selection.is_empty() {
+                        let same_target = prior.reader.as_ref()
+                            .and_then(|old| old.same_target_observation(reader).ok());
+                        if same_target == Some(true)
+                            && reader.revisable_document_agrees(document).ok() == Some(true)
+                        {
+                            prior.prove_exact_document_after_value(
+                                scope, document, selection, same_target, reader.caret_at_end().ok(),
+                            );
+                        }
+                        if prior.observed_document.is_some() {
+                            log::info!("[insertion] established session range after value readback ticket={} session_id={}",
+                                prior.ticket, scope.session_id);
+                        }
                     }
                 }
                 let mut value_before = if !revisable && before.as_ref().is_some_and(|(_, selected)| selected.is_empty()) {
@@ -2042,6 +2092,46 @@ mod tests {
         receipt.observe_session_document(&document, Some(false));
         assert!(receipt.session_body.is_none(), "a positively moved caret retires the range");
         assert!(receipt.observation.consumed, "later range retirement cannot retract the original paste receipt");
+    }
+
+    #[test]
+    fn value_readback_keeps_the_paste_but_needs_fresh_exact_range_to_continue() {
+        let session_id = uuid::Uuid::new_v4();
+        let scope = SessionPasteScope {
+            session_id, previous_body: "听写正文".into(), replace: false, require_owned_append: true,
+        };
+        let expected = "用户原有草稿。听写正文";
+        let (mut receipt, _handle) = pending_receipt(73, Instant::now());
+        receipt.payload = scope.previous_body.clone();
+        receipt.session_body = Some((session_id, scope.previous_body.clone()));
+        receipt.expected_session_document = Some(expected.into());
+        assert!(value_readback_proves_paste("用户原有草稿。", "", &receipt.payload, expected));
+        receipt.observation.observe_value_consumption();
+        assert!(receipt.observation.consumed);
+        assert_eq!(receipt.observation.proof, Some(PasteReceiptProof::ValueReadback));
+        assert!(receipt.observed_document.is_none());
+        for (text, selected, same_target, caret) in [
+            ("文本通道尚未更新", "", Some(true), Some(true)),
+            ("被修改的前缀。听写正文", "", Some(true), Some(true)),
+            (expected, "", Some(false), Some(true)),
+            (expected, "", None, Some(true)),
+            (expected, "", Some(true), None),
+            (expected, "", Some(true), Some(false)),
+            (expected, "正文", Some(true), Some(true)),
+        ] {
+            receipt.prove_exact_document_after_value(&scope, text, selected, same_target, caret);
+            assert!(receipt.observed_document.is_none());
+        }
+        let different = SessionPasteScope { session_id: uuid::Uuid::new_v4(), ..scope.clone() };
+        receipt.prove_exact_document_after_value(&different, expected, "", Some(true), Some(true));
+        assert!(receipt.observed_document.is_none());
+        receipt.prove_exact_document_after_value(&scope, expected, "", Some(true), Some(true));
+        assert_eq!(receipt.observed_document.as_deref(), Some(expected));
+        assert!(session_range_owned(
+            Some((session_id, &scope.previous_body)), receipt.observation.consumed,
+            receipt.observed_document.as_deref(), session_id, &scope.previous_body,
+            Some((expected, "")), true, Some(true),
+        ));
     }
 
     #[test]
