@@ -369,7 +369,7 @@ export function SelectLite({
             );
           })}
         </div>,
-        document.body,
+        triggerRef.current?.closest('dialog') ?? document.body,
       )}
     </>
   );

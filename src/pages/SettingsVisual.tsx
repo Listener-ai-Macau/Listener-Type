@@ -5,7 +5,7 @@ export function SettingsVisual({ section }: { section: 'advanced' | 'shortcuts' 
   return (
     <HotkeySettingsProvider>
       <div className="ol-settings-visual-root" style={{ width: '100%', height: '100%', padding: 24, overflow: 'auto', background: 'var(--ol-window-bg)' }}>
-        <Settings embedded initialSection={section} />
+        <Settings embedded initialSection={section === 'advanced' ? 'providers' : section} />
       </div>
     </HotkeySettingsProvider>
   );

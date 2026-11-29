@@ -139,7 +139,6 @@ const DEVICE_KEY_APP_PAGES: DeviceCustomKeyAppPage[] = [
   'settingsShortcuts',
   'settingsPermissions',
   'settingsLanguage',
-  'settingsAdvanced',
 ];
 
 const KNOB_ROTATION_ACTIONS: DeviceKnobRotationAction[] = ['systemVolume', 'screenBrightness', 'disabled'];
@@ -1608,7 +1607,7 @@ function DeviceKeyMappingControl({
         />
         {mapping.action === 'openApp' && (
           <SelectLite
-            value={mapping.appPage ?? 'settingsDevice'}
+            value={mapping.appPage === 'settingsAdvanced' ? 'settingsProviders' : mapping.appPage ?? 'settingsDevice'}
             onChange={value => void onChange({ ...mapping, appPage: value as DeviceCustomKeyAppPage })}
             options={DEVICE_KEY_APP_PAGES.map(page => ({
               value: page,

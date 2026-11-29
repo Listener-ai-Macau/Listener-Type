@@ -2,7 +2,7 @@ import { isWindowsLocalAsrModel, WINDOWS_LOCAL_ASR_MODELS } from './shared';
 // ProvidersSection.tsx — extracted from Settings.tsx.
 // Contains ProvidersSection and all its helper components/functions:
 //   LlmThinkingToggle, ProviderProxySettings, ProviderTools, CredentialField,
-//   LocalAsrProviderHint, providerErrorMessage, formatBytes, and related constants.
+//   providerErrorMessage and related constants.
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -24,14 +24,7 @@ import { trackProviderWrite } from '../../lib/providerWriteBarrier';
 import { classifyProviderConnectionError } from '../../lib/providerSetup';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { SelectLite } from '../../components/ui/SelectLite';
-import { Btn, Card, Pill } from '../_atoms';
-import {
-  deleteLocalAsrModel,
-  getLocalAsrSettings,
-  listLocalAsrModels,
-  type LocalAsrModelStatus,
-  type LocalAsrSettings,
-} from '../../lib/localAsr';
+import { Btn, Card } from '../_atoms';
 import { SettingRow, Toggle, inputStyle, type AsrPresetId } from './shared';
 
 // ─── LLM Thinking Toggle ──────────────────────────────────────────────
@@ -211,7 +204,7 @@ const ASR_PRESETS: ReadonlyArray<{ id: AsrPresetId; nameKey: string; baseUrl: st
 
 // ─── ProvidersSection ─────────────────────────────────────────────────
 
-export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false, textOnly = false, speechOnly = false }: { onOpenLocalAsr: () => void; prioritizeTextService?: boolean; textOnly?: boolean; speechOnly?: boolean }) {
+export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false, textOnly = false, speechOnly = false }: { onOpenLocalAsr?: () => void; prioritizeTextService?: boolean; textOnly?: boolean; speechOnly?: boolean }) {
   const { t } = useTranslation();
   const { prefs, updatePrefs } = useHotkeySettings();
   // `*Provider` 立即跟随 <select> 改动（受控组件必须实时反映用户输入）；
@@ -230,8 +223,8 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
   const [llmModelRevision, setLlmModelRevision] = useState(0);
   const [asrModelRevision, setAsrModelRevision] = useState(0);
   const os = detectOS();
-  // 主 ASR 下拉只列云端选项；本地推理（本机识别）
-  // 移到「高级」标签页，防止新手误开 CPU 推理。详见 AdvancedSection。
+  // The provider selector switches to cloud services. Local model selection
+  // uses the shared model manager so it has the same preparation controls.
   const visibleAsrPresets = ASR_PRESETS.filter(
     p => p.id !== 'local-qwen3' && !isWindowsLocalAsrModel(p.id),
   );
@@ -242,9 +235,8 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
     const llmId = knownLlm ? knownLlm.id : 'custom';
     setLlmProvider(llmId);
     setCommittedLlmProvider(llmId);
-    // ASR 在 ALL ASR_PRESETS 里查（不是 visibleAsrPresets）——本地选项虽然
-    // 从下拉里藏起来了，但若用户曾在「高级」里启用过 local-qwen3，主 Card
-    // 仍要识别出 active 是本地，并切到「正在使用本地 ASR」的 notice 渲染。
+    // Include the active local model even though cloud providers are the
+    // only selectable options in this menu.
     const knownAsr = ASR_PRESETS.find(x => x.id === prefs.activeAsrProvider);
     const asrId = knownAsr ? knownAsr.id : 'volcengine';
     setAsrProvider(asrId);
@@ -306,7 +298,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
     });
   };
 
-  const onAsrProviderChange = async (id: AsrPresetId) => {
+  const onAsrProviderChange = (id: AsrPresetId) => trackProviderWrite('provider:asr', async () => {
     setAsrProvider(id);
     const seq = ++asrSwitchSeqRef.current;
     emitSaved('saving', t('common.saving'));
@@ -348,7 +340,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
       }
       throw err;
     }
-  };
+  });
 
   // preset 决定 placeholder 与 default —— 必须跟着 committed*Provider 走，
   // 否则受控 <select> 立刻切到新厂商，但凭据字段还在显示旧 entry，placeholder
@@ -356,13 +348,15 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
   const preset = LLM_PRESETS.find(p => p.id === committedLlmProvider) ?? LLM_PRESETS[LLM_PRESETS.length - 1];
   const codexOAuthSelected = committedLlmProvider === 'codex_oauth';
   const asrPreset = visibleAsrPresets.find(p => p.id === committedAsrProvider);
+  const localAsrPreset = ASR_PRESETS.find(p =>
+    p.id === committedAsrProvider && (p.id === 'local-qwen3' || isWindowsLocalAsrModel(p.id)));
   const asrCard = (
     <Card key="asr">
         <div style={{ marginBottom: 10 }}>
           <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.providers.asrTitle')}</div>
           <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginTop: 2 }}>{t('settings.providers.asrDesc')}</div>
         </div>
-        {!speechOnly && (os === 'win' || os === 'mac') && (
+        {onOpenLocalAsr && (os === 'win' || os === 'mac') && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 12 }}>
             <div style={{ flex: '1 1 220px', fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>
               {t('settings.providers.localSetupHint')}
@@ -372,51 +366,24 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
             </Btn>
           </div>
         )}
-        {/* 下拉只放云端选项；本地引擎激活时锁住 + 在下方放一行"ASR 提供商已被接管"提示，
-            未激活时不显示提示。 */}
         <SettingRow label={t('settings.providers.providerLabel')}>
-          {(() => {
-            const isLocked =
-              committedAsrProvider === 'local-qwen3' ||
-              isWindowsLocalAsrModel(committedAsrProvider);
-            const selectedValue: AsrPresetId = isLocked ? committedAsrProvider : asrProvider;
-            // 跨机器同步异常兜底：committed 是本地但不在 visibleAsrPresets 里时，受控
-            // select 会回退到首项造成假象 —— 补一个 disabled option 让 select 找到当前值。
-            const anomalousLocal: AsrPresetId | null =
-              isLocked && !visibleAsrPresets.some(p => p.id === committedAsrProvider)
-                ? committedAsrProvider
-                : null;
-            const anomalousNameKey = ASR_PRESETS.find(p => p.id === anomalousLocal)?.nameKey;
-            return (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
-                <SelectLite
-                  value={selectedValue}
-                  disabled={isLocked}
-                  onChange={next => onAsrProviderChange(next as AsrPresetId)}
-                  options={[
-                    ...visibleAsrPresets.map(p => ({
-                      value: p.id,
-                      label: t(`settings.providers.presets.${p.nameKey}`),
-                    })),
-                    ...(anomalousLocal && anomalousNameKey
-                      ? [{
-                          value: anomalousLocal,
-                          label: t(`settings.providers.presets.${anomalousNameKey}`),
-                          disabled: true,
-                        }]
-                      : []),
-                  ]}
-                  ariaLabel={t('settings.providers.providerLabel')}
-                  style={{ ...inputStyle, maxWidth: 200 }}
-                />
-                {isLocked && (
-                  <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', lineHeight: 1.5 }}>
-                    {t('settings.providers.asrProviderTakenOver')}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
+          <SelectLite
+            value={asrProvider}
+            onChange={next => onAsrProviderChange(next as AsrPresetId)}
+            options={[
+              ...visibleAsrPresets.map(provider => ({
+                value: provider.id,
+                label: t('settings.providers.presets.' + provider.nameKey),
+              })),
+              ...(localAsrPreset ? [{
+                value: localAsrPreset.id,
+                label: t('settings.providers.presets.' + localAsrPreset.nameKey),
+                disabled: true,
+              }] : []),
+            ]}
+            ariaLabel={t('settings.providers.providerLabel')}
+            style={{ ...inputStyle, maxWidth: 200 }}
+          />
         </SettingRow>
         {committedAsrProvider === 'volcengine' ? (
           <>
@@ -460,10 +427,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
             </div>
             <ProviderTools kind="asr" modelAccount="asr.model" onModelSelected={() => {}} canListModels={false} />
           </>
-        ) : isWindowsLocalAsrModel(committedAsrProvider) ? null
-          : committedAsrProvider === 'local-qwen3' ? (
-          <LocalAsrProviderHint provider={committedAsrProvider} selectedProvider={committedAsrProvider} />
-        ) : (
+        ) : localAsrPreset ? null : (
           <>
             <CredentialField key={`${committedAsrProvider}:api_key`} label={t('settings.providers.apiKeyLabel')} account="asr.api_key" mono mask />
             <CredentialField key={`${committedAsrProvider}:endpoint`} label={t('settings.providers.baseUrlLabel')} account="asr.endpoint"
@@ -996,184 +960,6 @@ function CredentialField({ label, account, placeholder, mono, mask, defaultValue
       </div>
     </SettingRow>
   );
-}
-
-// ─── Local ASR Provider Hint ──────────────────────────────────────────
-
-/// 本地 Qwen3-ASR 在 Settings → 服务商区里**不**让用户填空——展示当前激活模型
-/// 是否已下载、列出所有已下载模型 + 删除按钮，并提示性能/质量预期，引导跳到
-/// 「模型设置」页做下载。
-function LocalAsrProviderHint({
-  provider,
-  selectedProvider,
-}: {
-  provider: 'local-qwen3';
-  selectedProvider: AsrPresetId;
-}) {
-  const { t } = useTranslation();
-  const [settings, setSettings] = useState<LocalAsrSettings | null>(null);
-  const [models, setModels] = useState<LocalAsrModelStatus[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const refreshSeqRef = useRef(0);
-  const providerStateRef = useRef({ provider, selectedProvider });
-  providerStateRef.current = { provider, selectedProvider };
-
-  const qwenReadyForFetch = () => {
-    const state = providerStateRef.current;
-    return state.provider === 'local-qwen3' && state.selectedProvider === 'local-qwen3';
-  };
-
-  const refresh = async (seq: number) => {
-    try {
-      const [s, list] = await Promise.all([getLocalAsrSettings(), listLocalAsrModels()]);
-      if (seq !== refreshSeqRef.current) {
-        return;
-      }
-      setSettings(s);
-      setModels(list);
-    } catch (err) {
-      if (seq !== refreshSeqRef.current) {
-        return;
-      }
-      console.warn('[settings] load local asr status failed', err);
-    } finally {
-      if (seq === refreshSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  };
-
-  const beginRefresh = () => {
-    const seq = ++refreshSeqRef.current;
-    setSettings(null);
-    setModels([]);
-    setDeletingId(null);
-    if (provider !== selectedProvider) {
-      setLoading(true);
-      return;
-    }
-    setLoading(true);
-    void refresh(seq);
-  };
-
-  useEffect(() => {
-    beginRefresh();
-    return () => {
-      refreshSeqRef.current += 1;
-    };
-  }, [provider, selectedProvider]);
-
-  const handleDelete = async (modelId: string) => {
-    const seq = refreshSeqRef.current;
-    if (!qwenReadyForFetch()) {
-      return;
-    }
-    setDeletingId(modelId);
-    try {
-      await deleteLocalAsrModel(modelId);
-      if (seq !== refreshSeqRef.current || !qwenReadyForFetch()) {
-        return;
-      }
-      beginRefresh();
-    } catch (err) {
-      console.warn('[settings] delete local model failed', err);
-    } finally {
-      if (seq === refreshSeqRef.current && provider === 'local-qwen3') {
-        setDeletingId(null);
-      }
-    }
-  };
-
-  const hintKey = 'settings.providers.localAsrHint';
-
-  if (loading) {
-    return (
-      <div style={{ padding: '12px 0', fontSize: 12.5, color: 'var(--ol-ink-4)' }}>
-        {t('common.loading')}
-      </div>
-    );
-  }
-
-  const active = models.find(m => m.id === settings?.activeModel);
-  const isReady = active?.isDownloaded ?? false;
-  const downloaded = models.filter(m => m.isDownloaded);
-
-  return (
-    <div style={{ padding: '8px 0 4px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* 性能/质量预期警告 —— 用户硬要求要写清楚 */}
-      <div
-        style={{
-          padding: '10px 12px',
-          background: 'rgba(255, 215, 130, 0.18)',
-          borderRadius: 8,
-          fontSize: 12.5,
-          color: 'var(--ol-ink-2)',
-          lineHeight: 1.6,
-        }}>
-        ⚠️ {t('settings.providers.localAsrPerformanceWarning')}
-      </div>
-
-      <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>
-        {t(hintKey)}
-      </div>
-
-      {/* 当前激活模型状态 + 跳转按钮 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <Pill tone={isReady ? 'ok' : 'outline'} size="sm">
-          {isReady
-            ? t('settings.providers.localAsrReady', { model: active?.id ?? '' })
-            : t('settings.providers.localAsrNotReady', { model: settings?.activeModel ?? '' })}
-        </Pill>
-      </div>
-
-      {/* 已下载模型列表 + 删除按钮（用户：已下载的项目要在旁边显示 + 提供删除） */}
-      {downloaded.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ol-ink-4)', letterSpacing: 0, textTransform: 'uppercase' }}>
-            {t('settings.providers.localAsrDownloadedTitle')}
-          </div>
-          {downloaded.map(m => (
-            <div
-              key={m.id}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '6px 10px',
-                borderRadius: 6,
-                background: 'rgba(0,0,0,0.03)',
-                fontSize: 12.5,
-                color: 'var(--ol-ink-2)',
-              }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <span style={{ fontWeight: 500 }}>{m.id}</span>
-                <span style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
-                  {formatBytes(m.downloadedBytes)}
-                </span>
-              </div>
-              <Btn
-                variant="ghost"
-                size="sm"
-                disabled={deletingId === m.id}
-                onClick={() => void handleDelete(m.id)}>
-                {t('settings.providers.localAsrDelete')}
-              </Btn>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Utility ──────────────────────────────────────────────────────────
-
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(0)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 // ─── Shared Styles ────────────────────────────────────────────────────

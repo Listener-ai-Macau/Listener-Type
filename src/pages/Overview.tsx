@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../components/Icon';
+import { ProviderSettingsDialog } from '../components/ProviderSettingsDialog';
 import { detectOS } from '../components/WindowChrome';
 import { summarizeListenerDeviceHealth } from '../lib/deviceHealth';
 import { buildBleRecoveryUi } from '../lib/bleRecoveryUi';
@@ -36,9 +37,7 @@ import './Overview.css';
 interface OverviewProps {
   showFirstUseGuide?: boolean;
   onDismissOverview?: () => void;
-  onOpenProvidersSettings?: () => void;
   onOpenRecordingSettings?: () => void;
-  onOpenLocalAsrSettings?: () => void;
   onStartDemoMode?: () => void;
   onOpenStyles?: () => void;
   onOpenLocalTranslation?: () => void;
@@ -72,13 +71,14 @@ const LLM_NAME_KEY_BY_ID: Record<string, string> = {
   custom: 'custom',
 };
 
-export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenProvidersSettings, onOpenRecordingSettings, onOpenLocalAsrSettings, onStartDemoMode, onOpenStyles, onOpenLocalTranslation, onOpenAudioFile, onOpenSavedDrafts }: OverviewProps) {
+export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenRecordingSettings, onStartDemoMode, onOpenStyles, onOpenLocalTranslation, onOpenAudioFile, onOpenSavedDrafts }: OverviewProps) {
   const { t } = useTranslation();
   const [layoutsOpen, setLayoutsOpen] = useState<'configure' | 'practice' | 'phrases' | null>(null);
   const [history, setHistory] = useState<DictationSession[]>([]);
   const [historyError, setHistoryError] = useState(false);
   const [credsError, setCredsError] = useState(false);
   const [credsLoaded, setCredsLoaded] = useState(false);
+  const [serviceSettings, setServiceSettings] = useState<'speech' | 'text' | 'local' | null>(null);
   const [bleRuntimeStatus, setBleRuntimeStatus] = useState<EmbeddedBleRuntimeStatus | null>(null);
   const [embeddedBleProbeStatus, setEmbeddedBleProbeStatus] = useState<EmbeddedBleProbeStatus>('idle');
   const [embeddedBleProbeMessage, setEmbeddedBleProbeMessage] = useState('');
@@ -334,11 +334,11 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenPr
           <li>{!prefs ? t('common.loading') : t((prefs.dictationInputSource ?? 'embeddedBle') === 'embeddedBle' ? 'overview.firstDictationDeviceFinish' : prefs.dictationHotkey.primary.trim() ? 'overview.firstDictationFinish' : 'shortcutDefaults.microphoneFinishUnbound', { trigger: formatComboLabel(prefs.dictationHotkey) })}</li>
         </ol>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          {credsLoaded && !credsError && !creds.asrConfigured && onOpenProvidersSettings && (
-            <Btn size="sm" variant="blue" icon="settings" onClick={onOpenProvidersSettings}>{t('overview.firstDictationSetup')}</Btn>
+          {credsLoaded && !credsError && !creds.asrConfigured && (
+            <Btn size="sm" variant="blue" icon="settings" onClick={() => setServiceSettings('speech')}>{t('overview.firstDictationSetup')}</Btn>
           )}
-          {credsLoaded && !credsError && !creds.asrConfigured && onOpenLocalAsrSettings && detectOS() === 'win' && (
-            <Btn size="sm" variant="ghost" icon="bolt" onClick={onOpenLocalAsrSettings}>{t('overview.quickStartLocal')}</Btn>
+          {credsLoaded && !credsError && !creds.asrConfigured && detectOS() === 'win' && (
+            <Btn size="sm" variant="ghost" icon="bolt" onClick={() => setServiceSettings('local')}>{t('overview.quickStartLocal')}</Btn>
           )}
           {onOpenRecordingSettings && (
             <Btn size="sm" variant="ghost" icon="mic" onClick={onOpenRecordingSettings}>{t('overview.firstDictationInput')}</Btn>
@@ -384,19 +384,32 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenPr
       <div data-overview-services style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12, marginBottom: 12 }}>
         <ProviderCard
           kind={t('overview.asrKind')}
+          icon="mic"
           name={asrProviderName}
           subname={isWindowsLocalAsrModel(asrProviderId) ? undefined : asrProviderId}
           status={credsError ? 'error' : !credsLoaded ? 'loading' : creds.asrConfigured ? 'configured' : 'notConfigured'}
-          onOpenSettings={onOpenProvidersSettings}
+          onOpenSettings={() => setServiceSettings(
+            isWindowsLocalAsrModel(asrProviderId) || asrProviderId === 'local-qwen3' ? 'local' : 'speech',
+          )}
         />
         <ProviderCard
           kind={t('overview.llmKind')}
+          icon="sparkle"
           name={llmProviderName}
           subname={llmProviderId}
           status={credsError ? 'error' : !credsLoaded ? 'loading' : creds.llmConfigured ? 'configured' : 'notConfigured'}
-          onOpenSettings={onOpenProvidersSettings}
+          onOpenSettings={() => setServiceSettings('text')}
         />
       </div>
+
+      {serviceSettings && (
+        <ProviderSettingsDialog
+          kind={serviceSettings === 'text' ? 'text' : 'speech'}
+          startWithLocalAsr={serviceSettings === 'local'}
+          overview
+          onClose={() => setServiceSettings(null)}
+        />
+      )}
 
       <div data-overview-device-status style={{ marginBottom: 18 }}>
         <EmbeddedBleStatusPanel
@@ -422,9 +435,9 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenPr
         <QuickStartCard
           asrConfigured={creds.asrConfigured}
           llmConfigured={creds.llmConfigured}
-          onConfigure={onOpenProvidersSettings}
+          onConfigure={() => setServiceSettings(creds.asrConfigured ? 'text' : 'speech')}
           onStartDemo={onStartDemoMode}
-          onUseLocal={onOpenLocalAsrSettings}
+          onUseLocal={() => setServiceSettings('local')}
           onTestRecord={startDictation}
         />
       )}
@@ -442,20 +455,18 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenPr
 
 interface ProviderCardProps {
   kind: string;
+  icon: 'mic' | 'sparkle';
   name: string;
   subname?: string;
   status: 'loading' | 'configured' | 'notConfigured' | 'error';
-  onOpenSettings?: () => void;
+  onOpenSettings: () => void;
 }
 
-function ProviderCard({ kind, name, subname, status, onOpenSettings }: ProviderCardProps) {
+function ProviderCard({ kind, icon, name, subname, status, onOpenSettings }: ProviderCardProps) {
   const { t } = useTranslation();
-  // ASR 卡用 mic 图标，其他用 sparkle —— 通过比较译文判断会随语言改变，故改用本地化无关的字面量比较。
-  const isAsr = kind === t('overview.asrKind');
-  const interactive = (status === 'notConfigured' || status === 'error') && Boolean(onOpenSettings);
-  const card = (
-    <Card padding={16} style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-      <div
+  return (
+    <button type="button" className="ol-overview-service" aria-haspopup="dialog" onClick={onOpenSettings}>
+      <span
         style={{
           width: 38, height: 38, borderRadius: 10,
           background: 'var(--ol-blue-soft)',
@@ -463,10 +474,10 @@ function ProviderCard({ kind, name, subname, status, onOpenSettings }: ProviderC
           display: 'flex', alignItems: 'center', justifyContent: 'center',
         }}
       >
-        <Icon name={isAsr ? 'mic' : 'sparkle'} size={18} />
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
+        <Icon name={icon} size={18} />
+      </span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
           <span style={{ fontSize: 11, color: 'var(--ol-ink-4)', fontWeight: 600, letterSpacing: 0, textTransform: 'uppercase' }}>{kind}</span>
           {status === 'configured' && (
             <Pill tone="ok" size="sm">
@@ -481,35 +492,15 @@ function ProviderCard({ kind, name, subname, status, onOpenSettings }: ProviderC
           {status === 'error' && (
             <Pill tone="outline" size="sm" style={{ color: 'var(--ol-red, #ef4444)', borderColor: 'rgba(239,68,68,0.24)' }}>{t('overview.statusUnknown')}</Pill>
           )}
-        </div>
-        <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ol-ink)' }}>{status === 'loading' ? '—' : status === 'error' ? t('overview.statusUnknown') : name}</div>
+        </span>
+        <span style={{ display: 'block', fontSize: 14, fontWeight: 600, color: 'var(--ol-ink)' }}>{status === 'loading' ? '—' : status === 'error' ? t('overview.statusUnknown') : name}</span>
         {(subname || status === 'loading' || status === 'error') && (
-          <div style={{ fontSize: 11.5, color: status === 'error' ? 'var(--ol-red, #ef4444)' : 'var(--ol-ink-3)', marginTop: 1, fontFamily: status === 'error' ? undefined : 'var(--ol-font-mono)' }}>
+          <span style={{ display: 'block', fontSize: 11.5, color: status === 'error' ? 'var(--ol-red, #ef4444)' : 'var(--ol-ink-3)', marginTop: 1, fontFamily: status === 'error' ? undefined : 'var(--ol-font-mono)' }}>
             {status === 'loading' ? '\u00a0' : status === 'error' ? t('overview.credentialsLoadError') : subname}
-          </div>
+          </span>
         )}
-      </div>
-    </Card>
-  );
-  if (!interactive) return card;
-  return (
-    <button
-      type="button"
-      onClick={onOpenSettings}
-      style={{
-        appearance: 'none',
-        WebkitAppearance: 'none',
-        border: 0,
-        background: 'transparent',
-        padding: 0,
-        margin: 0,
-        width: '100%',
-        font: 'inherit',
-        textAlign: 'left',
-        cursor: 'default',
-      }}
-    >
-      {card}
+      </span>
+      <Icon name="chevRight" size={14} style={{ color: 'var(--ol-ink-3)', flexShrink: 0 }} />
     </button>
   );
 }

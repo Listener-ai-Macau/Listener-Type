@@ -22,8 +22,6 @@ import { Style } from '../pages/Style';
 import { Translation } from '../pages/Translation';
 import { SelectionAsk } from '../pages/SelectionAsk';
 // 风格市场不再作为独立 nav tab —— 已整合为 Style 页面内 modal（入口在「风格包」标题右侧）。
-// LocalAsr 不再作为主 nav tab——本地 ASR 模型管理已合并到 Settings → Advanced 中
-// 通过 Settings -> Advanced 内的 <LocalAsr /> 渲染。这里之前的 import 与 NAV_BASE 条目都已移除。
 import { APP_SOURCE_REVISION, APP_DISPLAY_VERSION_LABEL, APP_BUILD_NUMBER } from '../lib/appVersion';
 import { createDemoModeSession, type DemoModeSession } from '../lib/demoMode';
 import { embeddedBleProbeErrorMessage, runEmbeddedBleProbeWithTimeout, type EmbeddedBleProbeStatus } from '../lib/embeddedBleProbe';
@@ -68,7 +66,7 @@ const isToolTab = (tab: AppTab) => tab !== 'overview' && tab !== 'history' && ta
 
 const BLE_PAIRING_PROMPT_ACK_KEY = 'ol.blePairingPromptAck';
 const BLE_PAIRING_PROMPT_DEFERRED_KEY = 'ol.blePairingPromptDeferredThisSession';
-const DEV_SETTINGS_SECTIONS: SettingsSectionId[] = ['recording', 'device', 'providers', 'localAsr', 'shortcuts', 'permissions', 'language', 'advanced'];
+const DEV_SETTINGS_SECTIONS: SettingsSectionId[] = ['recording', 'device', 'providers', 'localAsr', 'shortcuts', 'permissions', 'language'];
 
 interface FloatingShellProps {
   os?: OS;
@@ -177,7 +175,7 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
       settingsShortcuts: 'shortcuts',
       settingsPermissions: 'permissions',
       settingsLanguage: 'language',
-      settingsAdvanced: 'advanced',
+      settingsAdvanced: 'providers',
     };
     const settingsSection = settingsPages[page];
     if (settingsSection) {
@@ -465,9 +463,7 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
                 <Overview
                   showFirstUseGuide={!firstUseGuideHidden || firstUseGuideReopened}
                   onDismissOverview={dismissOverview}
-                  onOpenProvidersSettings={() => openSettings('providers')}
                   onOpenRecordingSettings={() => openSettings('recording')}
-                  onOpenLocalAsrSettings={() => openSettings('localAsr')}
                   onStartDemoMode={startProviderDemoMode}
                   onOpenStyles={() => openQuickTrial()}
                   onOpenLocalTranslation={() => openQuickTrial('English')}

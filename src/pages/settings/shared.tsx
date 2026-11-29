@@ -1,5 +1,5 @@
 // 共享在 Settings 各 section 间的原子（SettingRow / Toggle / inputStyle）。
-// AsrPresetId 也放在这里，让 AdvancedSection 与 Settings.tsx 都从一处来源拿。
+// AsrPresetId 也放在这里，让 提供商与本地识别 都从一处来源拿。
 
 import { createContext, useContext, type CSSProperties, type ReactNode } from 'react';
 
@@ -69,7 +69,7 @@ export const inputStyle: CSSProperties = {
 };
 
 // ASR provider id 集合，跟 Settings.tsx::ASR_PRESETS 一一对应。
-// 拆成独立类型让 AdvancedSection / ProvidersSection 都能用同一份不互相依赖。
+// 拆成独立类型供不同的设置入口共用。
 export const WINDOWS_LOCAL_ASR_MODELS = [
   { id: 'companion-paraformer-large', labelKey: 'asrCompanionParaformer', descriptionKey: 'paraformerDescription' },
   { id: 'companion-sensevoice', labelKey: 'asrCompanionSenseVoice', descriptionKey: 'senseVoiceDescription' },

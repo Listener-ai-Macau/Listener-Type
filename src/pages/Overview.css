@@ -20,3 +20,29 @@
   width: fit-content;
   padding: 4px 0;
 }
+
+.ol-overview-service {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  padding: 16px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: var(--ol-surface);
+  border: .5px solid var(--ol-line);
+  border-radius: var(--ol-r-lg);
+  box-shadow: var(--ol-shadow-sm);
+}
+
+.ol-overview-service:hover {
+  border-color: var(--ol-line-strong);
+}
+
+.ol-overview-service:focus-visible {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 2px;
+}

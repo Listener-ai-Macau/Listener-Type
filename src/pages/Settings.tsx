@@ -8,7 +8,6 @@ import { PageHeader } from './_atoms';
 import { RecordingSection } from './settings/RecordingSection';
 import { DeviceSection } from './settings/DeviceSection';
 import { ProvidersSection } from './settings/ProvidersSection';
-import { AdvancedSection } from './settings/AdvancedSection';
 import { ShortcutsSection } from './settings/ShortcutsSection';
 import { PermissionsSection } from './settings/PermissionsSection';
 import { LanguageSection } from './settings/LanguageSection';
@@ -24,10 +23,9 @@ interface SettingsProps {
   onSetupListener?: () => void;
 }
 // "关于" tab 已移除（内容并入外层 SettingsModal 的 About 页，避免设置内外重复入口）。
-export type SettingsSectionId = 'recording' | 'device' | 'providers' | 'localAsr' | 'shortcuts' | 'permissions' | 'language' | 'advanced';
+export type SettingsSectionId = 'recording' | 'device' | 'providers' | 'localAsr' | 'shortcuts' | 'permissions' | 'language';
 
-// Local preparation has its own destination; opening it does not activate a model.
-const SECTION_ORDER: SettingsSectionId[] = ['recording', 'device', 'shortcuts', 'providers', 'localAsr', 'language', 'permissions', 'advanced'];
+const SECTION_ORDER: SettingsSectionId[] = ['recording', 'device', 'shortcuts', 'providers', 'language', 'permissions'];
 
 export function Settings({ embedded = false, initialSection = 'recording', initialProviderFocus, onSetupListener }: SettingsProps) {
   const { t } = useTranslation();
@@ -48,7 +46,7 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
   }, [section, providerFocus]);
   const [pillRect, setPillRect] = useState<{ top: number; height: number } | null>(null);
   useLayoutEffect(() => {
-    const idx = SECTION_ORDER.indexOf(section);
+    const idx = SECTION_ORDER.indexOf(section === 'localAsr' ? 'providers' : section);
     const el = sectionRefs.current[idx];
     if (!el) return;
     const measure = () => setPillRect({ top: el.offsetTop, height: el.offsetHeight });
@@ -112,7 +110,7 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
             />
           )}
           {SECTION_ORDER.map((s, i) => {
-            const active = section === s;
+            const active = section === s || (section === 'localAsr' && s === 'providers');
             return (
               <button
                 key={s}
@@ -154,11 +152,15 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
             setSection('localAsr');
             contentRef.current?.scrollTo({ top: 0, behavior: 'auto' });
           }} />}
-          {section === 'localAsr' && <LocalAsr />}
+          {section === 'localAsr' && <>
+            <button type="button" className="ol-nav-btn" onClick={() => setSection('providers')}>
+              {t('settings.providers.asrTitle')}
+            </button>
+            <LocalAsr />
+          </>}
           {section === 'shortcuts' && <ShortcutsSection />}
           {section === 'permissions' && <PermissionsSection />}
           {section === 'language' && <LanguageSection />}
-          {section === 'advanced' && <AdvancedSection onOpenRecording={() => setSection('recording')} />}
         </div>
       </div>
     </>

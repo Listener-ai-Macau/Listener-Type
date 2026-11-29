@@ -3,7 +3,7 @@ import type { DeviceCustomKeyMapping, DeviceCustomKeys, DeviceKeyProfile } from 
 export const layoutKeyIds = ['key1', 'key2', 'key3', 'key4', 'knob'] as const;
 export const layoutGestures = ['deviceCustomKeys', 'deviceCustomKeyDoubleClicks', 'deviceCustomKeyLongPresses'] as const;
 export const layoutActions = ['sendShortcut', 'dictation', 'openApp', 'pasteShortcut', 'openExternalApp', 'copyShortcut', 'undoShortcut', 'pasteTemplate', 'switchStyle', 'translation', 'selectionAsk', 'disabled'] as const;
-export const layoutAppPages = ['overview', 'history', 'vocab', 'style', 'translation', 'selectionAsk', 'settingsRecording', 'settingsDevice', 'settingsProviders', 'settingsShortcuts', 'settingsPermissions', 'settingsLanguage', 'settingsAdvanced'] as const;
+export const layoutAppPages = ['overview', 'history', 'vocab', 'style', 'translation', 'selectionAsk', 'settingsRecording', 'settingsDevice', 'settingsProviders', 'settingsShortcuts', 'settingsPermissions', 'settingsLanguage'] as const;
 const disabledKey = (): DeviceCustomKeyMapping => ({ action: 'disabled', appPage: 'settingsDevice', externalAppPath: '', pasteTemplate: '', shortcut: null });
 const disabledKeys = (): DeviceCustomKeys => Object.fromEntries(layoutKeyIds.map(id => [id, disabledKey()])) as unknown as DeviceCustomKeys;
 export function defaultDeviceKeyProfile(): DeviceKeyProfile {

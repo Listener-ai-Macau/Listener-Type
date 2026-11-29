@@ -30,6 +30,7 @@ import {
   type LocalAsrSettings,
   type LocalAsrTestResult,
 } from '../lib/localAsr';
+import { trackProviderWrite } from '../lib/providerWriteBarrier';
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import { WINDOWS_LOCAL_ASR_MODELS } from './settings/shared';
 import type { WindowsLocalAsrModelId } from './settings/shared';
@@ -192,9 +193,10 @@ export function LocalAsr() {
   const handleSetActiveModel = async (modelId: string) => {
     setBusyModelId(modelId);
     try {
-      await setLocalAsrActiveModel(modelId);
-      // 顺手把 active provider 也切到本地（避免用户改了模型却忘了切 provider）
-      await setActiveAsrProvider('local-qwen3');
+      await trackProviderWrite('provider:asr', async () => {
+        await setLocalAsrActiveModel(modelId);
+        await setActiveAsrProvider('local-qwen3');
+      });
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -208,8 +210,10 @@ export function LocalAsr() {
     setCompanionEnabling(model);
     try {
       setError(null);
-      await setActiveAsrProvider(model, prefs.activeAsrProvider);
-      await updatePrefs(current => ({ ...current, activeAsrProvider: model }));
+      await trackProviderWrite('provider:asr', async () => {
+        await setActiveAsrProvider(model, prefs.activeAsrProvider);
+        await updatePrefs(current => ({ ...current, activeAsrProvider: model }));
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
