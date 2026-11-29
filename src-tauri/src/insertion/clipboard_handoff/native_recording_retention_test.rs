@@ -253,6 +253,7 @@ fn recording_retention_uses_only_its_own_paste_lease() {
                 ..Default::default() },
             completion: None, on_receipt: None, session_body: None, observed_document: None,
             expected_session_document: None, strict_session_edit: false,
+            initial_append_receipt: InitialAppendReceipt::Ineligible,
             staged_selection: None,
             dispatch_session: Some(if foreign { uuid::Uuid::new_v4() } else { session }),
             dispatched: true,
@@ -327,6 +328,7 @@ fn completion_first_waiting_handoff_preserves_new_user_copy() {
                 dispatched_at: Instant::now() - (PASTE_RECEIPT_OBSERVATION_BUDGET - Duration::from_millis(600)),
                 observation: PasteObservation::default(), completion: None, on_receipt: None, session_body: None,
                 observed_document: None, expected_session_document: None, strict_session_edit: false,
+                initial_append_receipt: InitialAppendReceipt::Ineligible,
                 staged_selection: None, dispatch_session: Some(session),
                 dispatched: true,
                 #[cfg(target_os = "windows")]

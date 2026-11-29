@@ -1,6 +1,6 @@
 //! Fixed Windows CPU adapter; the endpoint reducer is platform independent.
 use super::{fuse_presence, latest_target_source_end, PresenceAudioBuffer, PresenceObservation, PresenceState, PresenceVerifier, OWNER_ACTIVITY_MIN_PROBABILITY};
-use ort::{session::{RunOptions, Session}, value::TensorRef};
+use ort::{session::{builder::GraphOptimizationLevel, RunOptions, Session}, value::TensorRef};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +16,11 @@ const DETECTOR: &str = "nomo-pvad-2.4s-fp32.onnx";
 const ENCODER: &str = "eres2netv2-nomo-enrollment-fp32.onnx";
 const DETECTOR_SHA: &str = "ff39bd6dcff75264c70910713547708959da539c22a2f551fdb94cf9af5d86dc";
 pub(crate) const ENCODER_SHA: &str = "9ee27ce50a44ff2cb13bc4f22eac67114fa11ea4768a43a1e6fb2798172bce58";
+// CPU Extended graphs generated from the original assets with the packaged
+// ORT. Enrollment identities remain bound to the unoptimized encoder digest.
+const PREPARED_ENCODER_SHA: &str = "b52c89ce521b15d544df048d5787c5e50bb8c788d7263377e54630b1e6412fb1";
+const PREPARED_DETECTOR_SHA: &str = "3d2542bd020bc8af77fb9b3d5b7f6a4c1b4afc281e88de1b4d99f93944a0776f";
+const PREPARED_RUNTIME_SHA: &str = "8b695444d1a35ed0c8338b8c14438b3be5e0a3b222b88b1e7b4ce8753f135b50";
 const CHUNK_BYTES: usize = 160 * 32;
 const WINDOW_BYTES: usize = 2_400 * 32;
 const LIVE_BATCH_MIN_BYTES: usize = CHUNK_BYTES * 2;
@@ -84,29 +89,44 @@ fn model_path(name: &str) -> Result<std::path::PathBuf, String> {
         .join(name))
 }
 
-fn load_session(path: &Path, expected_hash: &str) -> Result<Session, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("read personal VAD model: {e}"))?;
-    if format!("{:x}", Sha256::digest(&bytes)) != expected_hash {
-        return Err("personal VAD model hash is incompatible".into());
+fn graph_optimization(expected_hash: &str, actual_hash: &str) -> Result<Option<GraphOptimizationLevel>, String> {
+    if actual_hash == expected_hash {
+        return Ok(None);
     }
-    Session::builder()
-        .map_err(|e| e.to_string())?
-        .with_intra_threads(2)
-        .map_err(|e| e.to_string())?
-        .with_inter_threads(1)
-        .map_err(|e| e.to_string())?
-        .with_config_entry("session.force_spinning_stop", "1")
-        .map_err(|e| e.to_string())?
-        .commit_from_memory(&bytes)
-        .map_err(|e| format!("load personal VAD model: {e}"))
+    if matches!((expected_hash, actual_hash),
+        (ENCODER_SHA, PREPARED_ENCODER_SHA) | (DETECTOR_SHA, PREPARED_DETECTOR_SHA))
+    {
+        return Ok(Some(GraphOptimizationLevel::Disable));
+    }
+    Err("personal VAD model hash is incompatible".into())
 }
 
-fn initialize_runtime() -> Result<(), String> {
-    let root = crate::persistence::speaker_verification_root().map_err(|e| e.to_string())?;
+fn load_session(path: &Path, expected_hash: &str) -> Result<Session, String> {
+    let bytes = std::fs::read(path).map_err(|err| format!("read personal VAD model: {err}"))?;
+    let optimization = graph_optimization(expected_hash, &format!("{:x}", Sha256::digest(&bytes)))?;
+    let root = crate::persistence::speaker_verification_root().map_err(|err| err.to_string())?;
     let dll = root.join("onnxruntime.dll");
-    let initializer = ort::init_from(&dll).map_err(|e| format!("load personal VAD runtime: {e}"))?;
+    if optimization.is_some() {
+        let runtime = std::fs::read(&dll).map_err(|err| format!("read personal VAD runtime: {err}"))?;
+        if format!("{:x}", Sha256::digest(&runtime)) != PREPARED_RUNTIME_SHA {
+            return Err("prepared personal VAD graph requires its matching Windows ONNX runtime".into());
+        }
+    }
+    let initializer = ort::init_from(&dll).map_err(|err| format!("load personal VAD runtime: {err}"))?;
     let _ = initializer.with_name("listener-owner-activity").commit();
-    Ok(())
+    let mut builder = Session::builder()
+        .map_err(|err| err.to_string())?
+        .with_intra_threads(2)
+        .map_err(|err| err.to_string())?
+        .with_inter_threads(1)
+        .map_err(|err| err.to_string())?
+        .with_config_entry("session.force_spinning_stop", "1")
+        .map_err(|err| err.to_string())?;
+    if let Some(level) = optimization {
+        builder = builder.with_optimization_level(level).map_err(|err| err.to_string())?;
+    }
+    builder.commit_from_memory(&bytes)
+        .map_err(|err| format!("load personal VAD model: {err}"))
 }
 
 // Do not retain the enrollment encoder between captures. The optional local
@@ -120,7 +140,6 @@ fn encode_reference(pcm: &[u8]) -> Result<Vec<f32>, String> {
 
 fn encode_reference_pcm(pcm: &[u8]) -> Result<Vec<f32>, String> {
         let (frames, values) = crate::speaker_identity_eres::fbank(pcm)?;
-        initialize_runtime()?;
         // The caller retains the 192 values, not a native model or borrowed
         // output. Drop the encoder on success and on every error path.
         let mut encoder = load_session(&model_path(ENCODER)?, ENCODER_SHA)?;
@@ -197,11 +216,11 @@ impl LocalTailPresence {
 
 impl Runtime {
     fn load() -> Result<Self, String> {
-        initialize_runtime()?;
+        let detector = load_session(&model_path(DETECTOR)?, DETECTOR_SHA)?;
         let mut idle_reclamation = RunOptions::new().map_err(|e| e.to_string())?;
         idle_reclamation.add_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
             .map_err(|e| e.to_string())?;
-        Ok(Self { detector: load_session(&model_path(DETECTOR)?, DETECTOR_SHA)?, idle_reclamation })
+        Ok(Self { detector, idle_reclamation })
     }
 
     fn reclaim_working_memory(&mut self) -> Result<(), String> {
@@ -535,6 +554,18 @@ impl Drop for PersonalVadStream {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn personal_activity_graph_digests_are_role_specific() {
+        for (original, prepared) in [(ENCODER_SHA, PREPARED_ENCODER_SHA), (DETECTOR_SHA, PREPARED_DETECTOR_SHA)] {
+            assert_eq!(graph_optimization(original, original).unwrap(), None);
+            assert_eq!(graph_optimization(original, prepared).unwrap(), Some(GraphOptimizationLevel::Disable));
+            assert!(graph_optimization(original, "unverified").is_err());
+        }
+        assert!(graph_optimization(ENCODER_SHA, PREPARED_DETECTOR_SHA).is_err());
+        assert!(graph_optimization(DETECTOR_SHA, PREPARED_ENCODER_SHA).is_err());
+    }
+
     use super::*;
 
     #[test]

@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore, SemaphorePermit};
 
 use crate::asr::volcengine::{LocalSpeechActivityState, LocalSpeechEvidence};
 use crate::insertion::{PasteReceiptHandle, PasteReceiptOutcome, PasteReceiptPoll, PasteReceiptProof};
@@ -20,7 +20,7 @@ const CONTEXT_MS: [usize; 3] = [800, 1_200, 1_600];
 const CONTEXT_SAMPLES: usize = CONTEXT_MS[2] * SAMPLES_PER_MS;
 const TRAILING_CONTEXT_SAMPLES: usize = 200 * SAMPLES_PER_MS;
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
-static REVIEW_LANE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static REVIEW_LANE: Semaphore = Semaphore::const_new(1);
 
 #[derive(Default)]
 pub(super) struct LocalTailRecovery {
@@ -122,7 +122,7 @@ async fn review_undelivered_audio(
             tokio::time::sleep(POLL_INTERVAL).await;
         }
     };
-    let _lane = REVIEW_LANE.try_acquire().ok()?;
+    let _lane = wait_for_review_lane(&REVIEW_LANE, &still_needed).await?;
     let prefix = capture.upgrade()?.audio_samples(checkpoint - REFERENCE_SAMPLES, checkpoint)?;
     let preparation_cancel = Arc::clone(cancelled);
     let detector = tokio::task::spawn_blocking(move || {
@@ -145,6 +145,25 @@ async fn review_undelivered_audio(
     let context = capture.upgrade()?.audio_samples(checkpoint - CONTEXT_SAMPLES, source_end)?;
     let text = decode_consistent_suffix(&context, accepted_ending, cancelled).await?;
     Some(ReviewedSuffix { source_end, text })
+}
+
+// A canceled recording may still be finishing native model initialization.
+// Retrying the lane must remain tied to the current uncommitted audio.
+async fn wait_for_review_lane<'a>(
+    lane: &'a Semaphore,
+    still_needed: impl Fn() -> bool,
+) -> Option<SemaphorePermit<'a>> {
+    let acquire = lane.acquire();
+    tokio::pin!(acquire);
+    while still_needed() {
+        tokio::select! {
+            permit = &mut acquire => {
+                return permit.ok().filter(|_| still_needed());
+            }
+            _ = tokio::time::sleep(POLL_INTERVAL) => {}
+        }
+    }
+    None
 }
 
 fn onset_after_quiet_gap(pcm: &[u8]) -> Option<usize> {
@@ -228,6 +247,47 @@ fn exact_context_suffix<'a>(before: &str, after: &'a str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn active_following_recording_can_wait_for_the_previous_review_to_release_its_lane() {
+        let lane = Semaphore::new(1);
+        let earlier = lane.acquire().await.unwrap();
+        let following = wait_for_review_lane(&lane, || true);
+        tokio::pin!(following);
+        assert!(tokio::time::timeout(Duration::from_millis(15), &mut following).await.is_err());
+        drop(earlier);
+        let resumed = tokio::time::timeout(Duration::from_secs(1), &mut following).await.unwrap();
+        assert!(resumed.is_some());
+    }
+
+    #[tokio::test]
+    async fn stop_retires_a_later_recording_while_it_is_still_waiting_for_review() {
+        let lane = Semaphore::new(1);
+        let earlier = lane.acquire().await.unwrap();
+        let current = AtomicBool::new(true);
+        let waiting = wait_for_review_lane(&lane, || current.load(Ordering::Acquire));
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(Duration::from_millis(15), &mut waiting).await.is_err());
+        current.store(false, Ordering::Release);
+        assert!(tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.unwrap().is_none());
+        drop(earlier);
+        assert!(lane.try_acquire().is_ok());
+    }
+
+    #[tokio::test]
+    async fn review_withdrawn_before_allowing_its_turn_does_not_take_the_lane() {
+        let lane = Semaphore::new(1);
+        let earlier = lane.acquire().await.unwrap();
+        let current = AtomicBool::new(true);
+        let waiting = wait_for_review_lane(&lane, || current.load(Ordering::Acquire));
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(Duration::from_millis(15), &mut waiting).await.is_err());
+        current.store(false, Ordering::Release);
+        drop(earlier);
+        assert!(waiting.await.is_none());
+        assert!(lane.try_acquire().is_ok());
+    }
+
     use super::*;
     use crate::asr::local::companion_provider::FinalSpeechCoverage;
     use crate::recorder::AudioConsumer;

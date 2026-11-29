@@ -487,6 +487,13 @@ pub(crate) fn publish_recording(origin: ClipboardTicket, session: uuid::Uuid,
 
 const PASTE_RECEIPT_OBSERVATION_BUDGET: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitialAppendReceipt {
+    Ineligible,
+    Awaiting,
+    ObservedAsWholeDocument,
+}
+
 struct PasteReceipt {
     ticket: u64,
     revision: Option<u64>,
@@ -505,6 +512,7 @@ struct PasteReceipt {
     observed_document: Option<String>,
     expected_session_document: Option<String>,
     strict_session_edit: bool,
+    initial_append_receipt: InitialAppendReceipt,
     staged_selection: Option<String>,
     dispatch_session: Option<uuid::Uuid>,
     dispatched: bool,
@@ -638,6 +646,33 @@ impl PasteReceipt {
         }
     }
 
+    fn can_observe_initial_append_as_whole_document(&self, document: &str) -> bool {
+        self.initial_append_receipt == InitialAppendReceipt::Awaiting
+            && self.dispatched
+            && self.strict_session_edit
+            && self.observation.proof == Some(PasteReceiptProof::WholePayloadDocument)
+            && !document.is_empty()
+            && document == self.payload
+            && self.session_body.as_ref().is_some_and(|(session, body)|
+                self.dispatch_session == Some(*session) && body == &self.payload)
+    }
+
+    fn observe_initial_append_as_whole_document(
+        &mut self, document: &str, native_readbacks_agree: bool, caret_end: Option<bool>,
+    ) -> bool {
+        if !native_readbacks_agree || caret_end != Some(true)
+            || !self.can_observe_initial_append_as_whole_document(document)
+        {
+            return false;
+        }
+        // The editor made the first submitted body its whole document. This
+        // proves its present append point, even if the editor did not preserve
+        // its original prefix. It grants no permission to replace that range.
+        self.observed_document = Some(document.to_owned());
+        self.initial_append_receipt = InitialAppendReceipt::ObservedAsWholeDocument;
+        true
+    }
+
     fn continuation_rejection(
         &self,
         scope: &SessionPasteScope,
@@ -645,6 +680,9 @@ impl PasteReceipt {
         before: Option<(&str, &str)>,
         allow_caret_continuation: bool,
     ) -> Option<&'static str> {
+        if self.initial_append_receipt == InitialAppendReceipt::ObservedAsWholeDocument && scope.replace {
+            return Some("receipt_range_append_only");
+        }
         let same_target = self.reader.as_ref().zip(reader)
             .and_then(|(old, new)| old.same_target_observation(new).ok());
         let owned = self.session_body.as_ref().map(|(id, body)| (*id, body.as_str()));
@@ -692,6 +730,7 @@ impl PasteReceipt {
         match self.reader.as_ref().expect("reader checked").document() {
             Ok(after) => {
                 let first_changed_read = self.observation.last_shape.is_none_or(|shape| shape.3) && before != &after;
+                let before_lines = first_changed_read.then(|| before.matches('\n').count());
                 self.observation.observe(before, selected, &self.payload, &after);
                 // TextPattern can remain unchanged while the same focused
                 // control's ValuePattern updates. A complete exact value edit
@@ -709,10 +748,19 @@ impl PasteReceipt {
                         }
                     }
                 }
+                let observed_initial_append = if self.can_observe_initial_append_as_whole_document(&after) {
+                    let reader = self.reader.as_ref().expect("reader checked");
+                    let caret_end = reader.caret_at_end().ok();
+                    let agrees = caret_end == Some(true)
+                        && reader.revisable_document_agrees(&after).ok() == Some(true);
+                    self.observe_initial_append_as_whole_document(&after, agrees, caret_end)
+                } else {
+                    false
+                };
                 // Final replacement must preserve the entire observed user
                 // prefix. A generic whole-payload receipt alone cannot prove
                 // that an editor honored the exact selected session range.
-                if self.strict_session_edit && !self.session_body.as_ref().is_some_and(|(_, body)|
+                if self.strict_session_edit && !observed_initial_append && !self.session_body.as_ref().is_some_and(|(_, body)|
                     session_document_proves_range(self.expected_session_document.as_deref(), body,
                         &self.payload, self.observation.proof, &after, true)) {
                     self.observation.consumed = false;
@@ -738,11 +786,11 @@ impl PasteReceipt {
                 } else { false };
                 #[cfg(not(target_os = "windows"))]
                 let caret_receipt = false;
-                if first_changed_read && !self.observation.consumed {
+                if let Some(before_lines) = before_lines.filter(|_| !self.observation.consumed) {
                     log::info!("[insertion] paste readback changed without receipt ticket={} shape={:?} before_lines={} after_lines={} payload_chars={}",
-                        self.ticket, self.observation.last_shape, before.matches('\n').count(), after.matches('\n').count(), self.payload.chars().count());
+                        self.ticket, self.observation.last_shape, before_lines, after.matches('\n').count(), self.payload.chars().count());
                 }
-                if self.observation.consumed && !value_receipt && !caret_receipt {
+                if self.observation.consumed && !observed_initial_append && !value_receipt && !caret_receipt {
                     let caret = self.reader.as_ref().and_then(|r| r.caret_at_end().ok());
                     self.observe_session_document(&after, caret);
                 }
@@ -1363,6 +1411,13 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     observed_document: None,
                     expected_session_document,
                     strict_session_edit,
+                    initial_append_receipt: if revisable_guard.is_some() && exact_range
+                        && scope.as_ref().is_some_and(|scope| !scope.replace && scope.previous_body.is_empty())
+                    {
+                        InitialAppendReceipt::Awaiting
+                    } else {
+                        InitialAppendReceipt::Ineligible
+                    },
                     staged_selection: None,
                     dispatch_session: scope.as_ref().map(|scope| scope.session_id),
                     dispatched,
@@ -2038,7 +2093,7 @@ mod tests {
                 last_value_probe: None,
                 dispatched_at,
                 observation: PasteObservation::default(),
-                completion: Some(completion), on_receipt: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, staged_selection: None, dispatch_session: None,
+                completion: Some(completion), on_receipt: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, initial_append_receipt: InitialAppendReceipt::Ineligible, staged_selection: None, dispatch_session: None,
                 dispatched: false,
                 #[cfg(target_os = "windows")]
                 append_caret: None,
@@ -2145,6 +2200,60 @@ mod tests {
             receipt.observed_document.as_deref(), session_id, &scope.previous_body,
             Some((expected, "")), true, Some(true),
         ));
+    }
+
+    #[test]
+    fn exact_whole_document_after_first_paste_recovers_only_the_current_append_point() {
+        let owner = uuid::Uuid::new_v4();
+        let body = "This paste already reached the editor";
+        let scope = SessionPasteScope {
+            session_id: owner, previous_body: body.into(), replace: false, require_owned_append: true,
+        };
+        let (mut receipt, _handle) = pending_receipt(77, Instant::now());
+        receipt.payload = body.into();
+        receipt.session_body = Some((owner, body.into()));
+        receipt.dispatch_session = Some(owner);
+        receipt.dispatched = true;
+        receipt.strict_session_edit = true;
+        receipt.initial_append_receipt = InitialAppendReceipt::Awaiting;
+        receipt.expected_session_document = Some(format!("existing text{body}"));
+        receipt.observation.observe("existing text", "", body, body);
+        assert_eq!(receipt.observation.proof, Some(PasteReceiptProof::WholePayloadDocument));
+        assert!(!session_document_proves_range(receipt.expected_session_document.as_deref(),
+            body, body, receipt.observation.proof, body, true));
+
+        assert!(!receipt.observe_initial_append_as_whole_document(body, false, Some(true)));
+        assert!(!receipt.observe_initial_append_as_whole_document(body, true, None));
+        assert!(!receipt.observe_initial_append_as_whole_document(body, true, Some(false)));
+        assert!(!receipt.observe_initial_append_as_whole_document("different", true, Some(true)));
+        assert!(receipt.observed_document.is_none());
+        assert!(receipt.observe_initial_append_as_whole_document(body, true, Some(true)));
+        assert_eq!(receipt.observed_document.as_deref(), Some(body));
+        assert!(session_range_owned(Some((owner, body)), receipt.observation.consumed,
+            receipt.observed_document.as_deref(), owner, body, Some((body, "")), true, Some(true)));
+        assert!(!session_range_owned(Some((owner, body)), receipt.observation.consumed,
+            receipt.observed_document.as_deref(), owner, body, Some((body, "")), false, Some(true)));
+        assert!(!session_range_owned(Some((owner, body)), receipt.observation.consumed,
+            receipt.observed_document.as_deref(), owner, body, Some((body, "selection")), true, Some(true)));
+        let replace = SessionPasteScope { replace: true, ..scope };
+        assert_eq!(receipt.continuation_rejection(&replace, None, None, false), Some("receipt_range_append_only"));
+    }
+
+    #[test]
+    fn whole_document_does_not_promote_a_replacement_or_another_recording() {
+        let owner = uuid::Uuid::new_v4();
+        let (mut receipt, _handle) = pending_receipt(78, Instant::now());
+        receipt.payload = "head".into();
+        receipt.dispatched = true;
+        receipt.strict_session_edit = true;
+        receipt.session_body = Some((owner, "head".into()));
+        receipt.dispatch_session = Some(owner);
+        receipt.observation.observe("existing text", "", "head", "head");
+        assert!(!receipt.observe_initial_append_as_whole_document("head", true, Some(true)));
+        receipt.initial_append_receipt = InitialAppendReceipt::Awaiting;
+        receipt.dispatch_session = Some(uuid::Uuid::new_v4());
+        assert!(!receipt.observe_initial_append_as_whole_document("head", true, Some(true)));
+        assert!(receipt.observed_document.is_none());
     }
 
     #[test]
@@ -2356,7 +2465,7 @@ mod tests {
                 last_value_probe: None,
                 dispatched_at: Instant::now(),
                 observation: PasteObservation::default(),
-                completion: None, on_receipt: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, staged_selection: None, dispatch_session: None,
+                completion: None, on_receipt: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, initial_append_receipt: InitialAppendReceipt::Ineligible, staged_selection: None, dispatch_session: None,
                 dispatched: false,
                 #[cfg(target_os = "windows")]
                 append_caret: None,
