@@ -1,9 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use tokio::sync::{oneshot, Semaphore, SemaphorePermit};
+use tokio::sync::{oneshot, Notify, Semaphore, SemaphorePermit};
 
 use crate::asr::volcengine::{LocalSpeechActivityState, LocalSpeechEvidence};
 use crate::insertion::{PasteReceiptHandle, PasteReceiptOutcome, PasteReceiptPoll, PasteReceiptProof};
@@ -30,12 +30,15 @@ pub(super) struct LocalTailRecovery {
 struct PendingReview {
     checkpoint: usize,
     cancelled: Arc<AtomicBool>,
-    result: oneshot::Receiver<Option<ReviewedSuffix>>,
+    owner_verified_through: Arc<AtomicUsize>,
+    cancelled_signal: Arc<Notify>,
+    result: Option<oneshot::Receiver<Option<ReviewedSuffix>>>,
 }
 
 impl Drop for PendingReview {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
+        self.cancelled_signal.notify_one();
     }
 }
 
@@ -66,7 +69,14 @@ impl LocalTailRecovery {
         let cancelled = Arc::new(AtomicBool::new(false));
         let retire = Arc::clone(&cancelled);
         let (sender, result) = oneshot::channel();
-        *pending = Some(PendingReview { checkpoint, cancelled, result });
+        let owner_verified_through = Arc::new(AtomicUsize::new(0));
+        *pending = Some(PendingReview {
+            checkpoint,
+            cancelled,
+            owner_verified_through: Arc::clone(&owner_verified_through),
+            cancelled_signal: Arc::new(Notify::new()),
+            result: Some(result),
+        });
         tokio::spawn(async move {
             loop {
                 if retire.load(Ordering::Acquire) { return; }
@@ -78,15 +88,48 @@ impl LocalTailRecovery {
                     _ => return,
                 }
             }
-            let suffix = review_undelivered_audio(prefix, &retire, checkpoint, &accepted_ending, &activity).await;
+            let suffix = review_undelivered_audio(
+                prefix, &retire, checkpoint, &accepted_ending, &activity, &owner_verified_through,
+            ).await;
             let _ = sender.send(suffix);
         });
     }
 
-    pub(super) fn finish_if_ready(&self, delivered: u64, captured: u64) -> Option<String> {
-        let mut review = self.pending.lock().take()?;
-        if review.checkpoint as u64 != delivered { return None; }
-        let suffix = review.result.try_recv().ok().flatten()?;
+    pub(super) async fn finish(
+        &self,
+        delivered: u64,
+        captured: u64,
+        deadline: tokio::time::Instant,
+    ) -> Option<String> {
+        let (mut result, verified, cancelled) = {
+            let mut pending = self.pending.lock();
+            let review = pending.as_mut()?;
+            if review.checkpoint as u64 != delivered {
+                return None;
+            }
+            (
+                review.result.take()?,
+                Arc::clone(&review.owner_verified_through),
+                Arc::clone(&review.cancelled_signal),
+            )
+        };
+        let pending = match result.try_recv() {
+            Ok(result) => result,
+            Err(oneshot::error::TryRecvError::Empty) => {
+                let verified = verified.load(Ordering::Acquire) as u64;
+                if verified <= delivered || verified > captured {
+                    return None;
+                }
+                // Speech from this owner has already been established. Use
+                // only the time remaining in this capture's normal final wait.
+                tokio::select! {
+                    bounded = tokio::time::timeout_at(deadline, result) => bounded.ok()?.ok()?,
+                    _ = cancelled.notified() => None,
+                }
+            }
+            Err(oneshot::error::TryRecvError::Closed) => None,
+        };
+        let suffix = pending?;
         (suffix.source_end as u64 <= captured).then_some(suffix.text)
     }
 
@@ -101,6 +144,7 @@ async fn review_undelivered_audio(
     checkpoint: usize,
     accepted_ending: &str,
     activity: &Mutex<LocalSpeechEvidence>,
+    owner_verified_through: &AtomicUsize,
 ) -> Option<ReviewedSuffix> {
     let still_needed = || {
         let evidence = activity.lock();
@@ -143,6 +187,7 @@ async fn review_undelivered_audio(
     if positive_end <= onset || !still_needed() { return None; }
     let source_end = (positive_end + TRAILING_CONTEXT_SAMPLES).min(through);
     let context = capture.upgrade()?.audio_samples(checkpoint - CONTEXT_SAMPLES, source_end)?;
+    owner_verified_through.store(source_end, Ordering::Release);
     let text = decode_consistent_suffix(&context, accepted_ending, cancelled).await?;
     Some(ReviewedSuffix { source_end, text })
 }
@@ -315,7 +360,11 @@ mod tests {
         let (_unfinished, result) = oneshot::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         *asr.tail_recovery.pending.lock() = Some(PendingReview {
-            checkpoint: delivered, result, cancelled: Arc::clone(&cancelled),
+            checkpoint: delivered,
+            cancelled: Arc::clone(&cancelled),
+            owner_verified_through: Arc::new(AtomicUsize::new(0)),
+            cancelled_signal: Arc::new(Notify::new()),
+            result: Some(result),
         });
         let (seal, coverage) = oneshot::channel();
         seal.send(FinalSpeechCoverage {
@@ -351,7 +400,9 @@ mod tests {
         *asr.tail_recovery.pending.lock() = Some(PendingReview {
             checkpoint,
             cancelled: Arc::new(AtomicBool::new(false)),
-            result,
+            owner_verified_through: Arc::new(AtomicUsize::new(0)),
+            cancelled_signal: Arc::new(Notify::new()),
+            result: Some(result),
         });
 
         let (coverage_sender, coverage) = oneshot::channel();
@@ -379,5 +430,114 @@ mod tests {
         assert_eq!(result.text, format!("{prefix}{tail}"), "sealed PCM must stay readable to an in-flight review");
         assert_eq!(result.duration_ms, 4_900);
         assert!(asr.audio_samples(source_start, source_end).is_none());
+    }
+
+    #[tokio::test]
+    async fn owner_verified_suffix_uses_only_the_remaining_coverage_budget() {
+        let asr = CompanionDictationAsr::new(CompanionModel::Paraformer);
+        let checkpoint = 4_000 * SAMPLES_PER_MS;
+        let captured = checkpoint + 400 * SAMPLES_PER_MS;
+        asr.consume_pcm_chunk(&vec![42; captured * 2]);
+        *asr.local_phrase_prefix.lock().await = super::super::LocalPhrasePrefix {
+            end_ms: 4_000,
+            raw_text: "一个电子".to_owned(),
+        };
+        let (review_sender, result) = oneshot::channel();
+        *asr.tail_recovery.pending.lock() = Some(PendingReview {
+            checkpoint,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            /* existing owner evidence, absorbed by the experimental finalizer */
+            owner_verified_through: Arc::new(AtomicUsize::new(captured)), cancelled_signal: Arc::new(Notify::new()), result: Some(result),
+        });
+        let (coverage_sender, coverage) = oneshot::channel();
+        coverage_sender.send(FinalSpeechCoverage {
+            analyzed_from: 0,
+            analyzed_through: captured as u64,
+            last_possible_speech_end: Some(checkpoint as u64),
+        }).unwrap();
+        let mut finalizing = Box::pin(asr.transcribe(Some(coverage), Duration::from_secs(5)));
+        tokio::select! {
+            biased;
+            _ = &mut finalizing => panic!("quiet VAD retired a proven owner's pending suffix"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(review_sender.send(Some(ReviewedSuffix {
+            source_end: captured,
+            text: "组成".to_owned(),
+        })).is_ok());
+        assert_eq!(finalizing.await.unwrap().text, "一个电子组成");
+    }
+
+    #[tokio::test]
+    async fn owner_budget_keeps_unverified_audio_out_and_releases_at_the_original_deadline() {
+        let delivered = 4_000 * SAMPLES_PER_MS;
+        let captured = delivered + 300 * SAMPLES_PER_MS;
+        for verified in [0, delivered, captured + 1] {
+            let recovery = LocalTailRecovery::default();
+            let (_sender, result) = oneshot::channel();
+            *recovery.pending.lock() = Some(PendingReview {
+                checkpoint: delivered,
+                cancelled: Arc::new(AtomicBool::new(false)),
+                owner_verified_through: Arc::new(AtomicUsize::new(verified)),
+                cancelled_signal: Arc::new(Notify::new()),
+                result: Some(result),
+            });
+            let now = tokio::time::Instant::now();
+            assert!(tokio::time::timeout(Duration::from_millis(80),
+                recovery.finish(delivered as u64, captured as u64, now + Duration::from_secs(1)))
+                .await.unwrap().is_none());
+        }
+
+        let recovery = LocalTailRecovery::default();
+        let (_sender, result) = oneshot::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *recovery.pending.lock() = Some(PendingReview {
+            checkpoint: delivered,
+            cancelled: Arc::clone(&cancelled),
+            owner_verified_through: Arc::new(AtomicUsize::new(captured)),
+            cancelled_signal: Arc::new(Notify::new()),
+                result: Some(result),
+        });
+        let now = tokio::time::Instant::now();
+        assert!(tokio::time::timeout(Duration::from_millis(120),
+            recovery.finish(delivered as u64, captured as u64, now + Duration::from_millis(20)))
+            .await.unwrap().is_none());
+        recovery.retire();
+        assert!(cancelled.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn cancel_wakes_finalization_during_an_owner_verified_suffix() {
+        let asr = CompanionDictationAsr::new(CompanionModel::Paraformer);
+        let delivered = 4_000 * SAMPLES_PER_MS;
+        let captured = delivered + 400 * SAMPLES_PER_MS;
+        asr.consume_pcm_chunk(&vec![42; captured * 2]);
+        *asr.local_phrase_prefix.lock().await = super::super::LocalPhrasePrefix {
+            end_ms: 4_000,
+            raw_text: "一个电子".to_owned(),
+        };
+        let (sender, result) = oneshot::channel();
+        *asr.tail_recovery.pending.lock() = Some(PendingReview {
+            checkpoint: delivered,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            cancelled_signal: Arc::new(Notify::new()),
+            owner_verified_through: Arc::new(AtomicUsize::new(captured)),
+            result: Some(result),
+        });
+        let (coverage_sender, coverage) = oneshot::channel();
+        coverage_sender.send(FinalSpeechCoverage {
+            analyzed_from: 0,
+            analyzed_through: captured as u64,
+            last_possible_speech_end: Some(delivered as u64),
+        }).unwrap();
+        let mut finalizing = Box::pin(asr.transcribe(Some(coverage), Duration::from_secs(5)));
+        tokio::select! {
+            biased;
+            _ = &mut finalizing => panic!("owner comparison completed before cancellation"),
+            _ = std::future::ready(()) => {}
+        }
+        asr.cancel();
+        assert!(tokio::time::timeout(Duration::from_millis(80), finalizing).await.unwrap().is_err());
+        assert!(sender.send(Some(ReviewedSuffix { source_end: captured, text: "已取消尾字".to_string() })).is_err());
     }
 }

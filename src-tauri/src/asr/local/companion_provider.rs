@@ -136,8 +136,9 @@ impl CompanionDictationAsr {
         let delivered = prefix.end_ms.saturating_mul(16).min(captured);
         // A cold or busy VAD can finish after the grace period. Start ASR on
         // time, but keep the receipt so we can use a completed seal at delivery.
+        let coverage_deadline = tokio::time::Instant::now() + FINAL_SPEECH_COVERAGE_GRACE;
         let coverage = match pending_coverage.as_mut() {
-            Some(receiver) => match tokio::time::timeout(FINAL_SPEECH_COVERAGE_GRACE, receiver).await {
+            Some(receiver) => match tokio::time::timeout_at(coverage_deadline, receiver).await {
                 Ok(result) => {
                     pending_coverage = None;
                     result.ok()
@@ -152,7 +153,9 @@ impl CompanionDictationAsr {
             captured / 16, delivered / 16, (end - delivered) / 16, coverage.is_some(),
         );
         if delivered == end {
-            let text = if let Some(tail) = self.tail_recovery.finish_if_ready(delivered, captured) {
+            let tail = self.tail_recovery.finish(delivered, captured, coverage_deadline).await;
+            self.tail_recovery.retire();
+            let text = if let Some(tail) = tail {
                 log::info!("[local-dictation] reviewed local tail available boundary_ms={}", delivered / 16);
                 join_local_phrases(&prefix.raw_text, &tail)
             } else {
