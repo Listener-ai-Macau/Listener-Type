@@ -1,3 +1,4 @@
+import { isWindowsLocalAsrModel, WINDOWS_LOCAL_ASR_MODELS } from './shared';
 // ProvidersSection.tsx — extracted from Settings.tsx.
 // Contains ProvidersSection and all its helper components/functions:
 //   LlmThinkingToggle, ProviderProxySettings, ProviderTools, CredentialField,
@@ -203,7 +204,7 @@ const ASR_PRESETS: ReadonlyArray<{ id: AsrPresetId; nameKey: string; baseUrl: st
   { id: 'zhipu',        nameKey: 'asrZhipu',        baseUrl: 'https://open.bigmodel.cn/api/paas/v4',           model: 'glm-asr-2512'                },
   { id: 'groq',         nameKey: 'asrGroq',         baseUrl: 'https://api.groq.com/openai/v1',                 model: 'whisper-large-v3-turbo'      },
   { id: 'whisper',      nameKey: 'asrWhisper',      baseUrl: 'https://api.openai.com/v1',                      model: 'whisper-1'                   },
-  { id: 'companion-paraformer-large', nameKey: 'asrCompanionParaformer', baseUrl: '', model: '' },
+  ...WINDOWS_LOCAL_ASR_MODELS.map(({ id, labelKey }) => ({ id, nameKey: labelKey, baseUrl: '', model: '' })),
   // 本地 Qwen3-ASR：无 baseUrl/model 配置，模型在「模型设置」页下载与切换。
   { id: 'local-qwen3',  nameKey: 'asrLocalQwen3',   baseUrl: '',                                              model: ''                              },
 ];
@@ -232,7 +233,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
   // 主 ASR 下拉只列云端选项；本地推理（本机识别）
   // 移到「高级」标签页，防止新手误开 CPU 推理。详见 AdvancedSection。
   const visibleAsrPresets = ASR_PRESETS.filter(
-    p => !['companion-paraformer-large', 'local-qwen3'].includes(p.id),
+    p => p.id !== 'local-qwen3' && !isWindowsLocalAsrModel(p.id),
   );
 
   useEffect(() => {
@@ -377,7 +378,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
           {(() => {
             const isLocked =
               committedAsrProvider === 'local-qwen3' ||
-              committedAsrProvider === 'companion-paraformer-large';
+              isWindowsLocalAsrModel(committedAsrProvider);
             const selectedValue: AsrPresetId = isLocked ? committedAsrProvider : asrProvider;
             // 跨机器同步异常兜底：committed 是本地但不在 visibleAsrPresets 里时，受控
             // select 会回退到首项造成假象 —— 补一个 disabled option 让 select 找到当前值。
@@ -459,7 +460,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
             </div>
             <ProviderTools kind="asr" modelAccount="asr.model" onModelSelected={() => {}} canListModels={false} />
           </>
-        ) : committedAsrProvider === 'companion-paraformer-large' ? null
+        ) : isWindowsLocalAsrModel(committedAsrProvider) ? null
           : committedAsrProvider === 'local-qwen3' ? (
           <LocalAsrProviderHint provider={committedAsrProvider} selectedProvider={committedAsrProvider} />
         ) : (

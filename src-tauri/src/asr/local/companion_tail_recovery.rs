@@ -1,0 +1,270 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use tokio::sync::oneshot;
+
+use crate::asr::volcengine::{LocalSpeechActivityState, LocalSpeechEvidence};
+use crate::insertion::{PasteReceiptHandle, PasteReceiptOutcome, PasteReceiptPoll, PasteReceiptProof};
+use crate::personal_vad::LocalTailPresence;
+
+use super::super::companion_models::{self, CompanionModel, CompanionPreview};
+use super::CompanionDictationAsr;
+
+const SAMPLES_PER_MS: usize = 16;
+const REFERENCE_SAMPLES: usize = 3_200 * SAMPLES_PER_MS;
+const CHUNK_SAMPLES: usize = 160 * SAMPLES_PER_MS;
+const ENERGY_FRAME_SAMPLES: usize = 20 * SAMPLES_PER_MS;
+const CONTEXT_MS: [usize; 3] = [800, 1_200, 1_600];
+const CONTEXT_SAMPLES: usize = CONTEXT_MS[2] * SAMPLES_PER_MS;
+const TRAILING_CONTEXT_SAMPLES: usize = 200 * SAMPLES_PER_MS;
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
+static REVIEW_LANE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+#[derive(Default)]
+pub(super) struct LocalTailRecovery {
+    pending: Mutex<Option<PendingReview>>,
+}
+
+struct PendingReview {
+    checkpoint: usize,
+    cancelled: Arc<AtomicBool>,
+    result: oneshot::Receiver<Option<ReviewedSuffix>>,
+}
+
+impl Drop for PendingReview {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+struct ReviewedSuffix {
+    source_end: usize,
+    text: String,
+}
+
+impl LocalTailRecovery {
+    pub(super) fn start(
+        &self,
+        asr: &Arc<CompanionDictationAsr>,
+        start_ms: u64,
+        end_ms: u64,
+        committed_text: &str,
+        activity: Arc<Mutex<LocalSpeechEvidence>>,
+        mut receipt: PasteReceiptHandle,
+    ) {
+        let mut pending = self.pending.lock();
+        pending.take();
+        if end_ms.saturating_sub(start_ms) < 3_200 {
+            return;
+        }
+        let checkpoint = end_ms as usize * SAMPLES_PER_MS;
+        let prefix = Arc::downgrade(asr);
+        let accepted_ending: String = committed_text.chars().rev().take(128)
+            .collect::<Vec<_>>().into_iter().rev().collect();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let retire = Arc::clone(&cancelled);
+        let (sender, result) = oneshot::channel();
+        *pending = Some(PendingReview { checkpoint, cancelled, result });
+        tokio::spawn(async move {
+            loop {
+                if retire.load(Ordering::Acquire) { return; }
+                match receipt.try_take() {
+                    PasteReceiptPoll::Ready(completion) if matches!(completion.outcome,
+                        PasteReceiptOutcome::Confirmed(PasteReceiptProof::ExactEdit
+                            | PasteReceiptProof::WholePayloadDocument | PasteReceiptProof::CaretEdit)) => break,
+                    PasteReceiptPoll::Pending => tokio::time::sleep(POLL_INTERVAL).await,
+                    _ => return,
+                }
+            }
+            let suffix = review_undelivered_audio(prefix, &retire, checkpoint, &accepted_ending, &activity).await;
+            let _ = sender.send(suffix);
+        });
+    }
+
+    pub(super) fn finish_if_ready(&self, delivered: u64, captured: u64) -> Option<String> {
+        let mut review = self.pending.lock().take()?;
+        if review.checkpoint as u64 != delivered { return None; }
+        let suffix = review.result.try_recv().ok().flatten()?;
+        (suffix.source_end as u64 <= captured).then_some(suffix.text)
+    }
+
+    pub(super) fn retire(&self) {
+        self.pending.lock().take();
+    }
+}
+
+async fn review_undelivered_audio(
+    capture: Weak<CompanionDictationAsr>,
+    cancelled: &Arc<AtomicBool>,
+    checkpoint: usize,
+    accepted_ending: &str,
+    activity: &Mutex<LocalSpeechEvidence>,
+) -> Option<ReviewedSuffix> {
+    let still_needed = || {
+        let evidence = activity.lock();
+        matches!(evidence.state, LocalSpeechActivityState::NonSpeech | LocalSpeechActivityState::PendingSpeech)
+            && evidence.last_detected_speech_end_ms.is_some_and(|end| end <= (checkpoint / SAMPLES_PER_MS) as u64)
+            && !cancelled.load(Ordering::Acquire)
+    };
+    let from = checkpoint / CHUNK_SAMPLES * CHUNK_SAMPLES;
+    let through = from + (LocalTailPresence::WINDOW_CHUNKS + 1) * CHUNK_SAMPLES;
+    let mut probe_end = checkpoint + ENERGY_FRAME_SAMPLES * 12;
+    let onset = loop {
+        if probe_end > through || !still_needed() { return None; }
+        if let Some(probe) = capture.upgrade()?.audio_samples(checkpoint, probe_end) {
+            if let Some(onset) = onset_after_quiet_gap(&probe) {
+                break checkpoint + onset;
+            }
+            probe_end += ENERGY_FRAME_SAMPLES * 4;
+        } else {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    };
+    let _lane = REVIEW_LANE.try_acquire().ok()?;
+    let prefix = capture.upgrade()?.audio_samples(checkpoint - REFERENCE_SAMPLES, checkpoint)?;
+    let preparation_cancel = Arc::clone(cancelled);
+    let detector = tokio::task::spawn_blocking(move || {
+        LocalTailPresence::prepare(&prefix, &preparation_cancel)
+    }).await.ok().flatten()?;
+    let mut audio = loop {
+        if !still_needed() { return None; }
+        if let Some(pcm) = capture.upgrade()?.audio_samples(from, through) {
+            break pcm;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    let scoring_cancel = Arc::clone(cancelled);
+    let relative_end = tokio::task::spawn_blocking(move || {
+        detector.last_common_chunk(&mut audio, (checkpoint - from) * 2, &scoring_cancel)
+    }).await.ok().flatten()?;
+    let positive_end = from + relative_end / 2;
+    if positive_end <= onset || !still_needed() { return None; }
+    let source_end = (positive_end + TRAILING_CONTEXT_SAMPLES).min(through);
+    let context = capture.upgrade()?.audio_samples(checkpoint - CONTEXT_SAMPLES, source_end)?;
+    let text = decode_consistent_suffix(&context, accepted_ending, cancelled).await?;
+    Some(ReviewedSuffix { source_end, text })
+}
+
+fn onset_after_quiet_gap(pcm: &[u8]) -> Option<usize> {
+    // Use source energy only to avoid starting an identity model on silence.
+    // The energy rise never authorizes a token or replaces the speaker check.
+    let mut last_raw = 0.0f64;
+    let mut filtered = 0.0f64;
+    let levels: Vec<_> = pcm.chunks_exact(ENERGY_FRAME_SAMPLES * 2).map(|frame| {
+        let power = frame.chunks_exact(2).map(|pair| {
+            let raw = f64::from(i16::from_le_bytes([pair[0], pair[1]])) / 32_768.0;
+            filtered = 0.982 * (filtered + raw - last_raw);
+            last_raw = raw;
+            filtered * filtered
+        }).sum::<f64>();
+        (power / ENERGY_FRAME_SAMPLES as f64).sqrt()
+    }).collect();
+    if levels.len() < 12 { return None; }
+    let mut head = levels[..6].to_vec();
+    head.sort_unstable_by(f64::total_cmp);
+    let floor = (head[2] + head[3]) * 0.5;
+    let high = (head[4] + head[5]) * 0.5;
+    if high > 0.00018f64.max(2.5 * floor) { return None; }
+    let threshold = 0.00012f64.max(2.5 * floor).max(1.65 * high);
+    (6..levels.len() - 3).find(|i| {
+        levels[*i] > threshold && levels[*i..*i + 4].iter().filter(|&&r| r > threshold).count() >= 3
+    }).map(|i| i * ENERGY_FRAME_SAMPLES)
+}
+
+async fn decode_consistent_suffix(
+    context: &[u8], committed_text: &str, cancelled: &AtomicBool,
+) -> Option<String> {
+    let committed = spoken_key(committed_text);
+    let boundary = CONTEXT_SAMPLES * 2;
+    let mut agreement: Option<String> = None;
+    for duration in CONTEXT_MS {
+        let start = boundary - duration * SAMPLES_PER_MS * 2;
+        if cancelled.load(Ordering::Acquire) { return None; }
+        let CompanionPreview::Decoded(before) = companion_models::preview(
+            CompanionModel::Paraformer, context[start..boundary].to_vec(),
+        ).await.ok()? else { return None };
+        if !committed.ends_with(&spoken_key(&before)) { continue; }
+        if cancelled.load(Ordering::Acquire) { return None; }
+        let CompanionPreview::Decoded(with_tail) = companion_models::preview(
+            CompanionModel::Paraformer, context[start..].to_vec(),
+        ).await.ok()? else { return None };
+        let Some(suffix) = exact_context_suffix(&before, &with_tail) else { continue };
+        let key = spoken_key(suffix);
+        if agreement.as_ref() == Some(&key) {
+            return Some(suffix.to_owned());
+        }
+        // Different plausible changes indicate an unstable seam.
+        if agreement.is_some() { return None; }
+        agreement = Some(key);
+    }
+    None
+}
+
+fn spoken_key(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn exact_context_suffix<'a>(before: &str, after: &'a str) -> Option<&'a str> {
+    let prefix = spoken_key(before);
+    let after_key = spoken_key(after);
+    if prefix.is_empty() || !after_key.starts_with(&prefix) || after_key == prefix { return None; }
+    let prefix_chars = prefix.chars().count();
+    let mut consumed = 0;
+    for (offset, ch) in after.char_indices().filter(|(_, ch)| ch.is_alphanumeric()) {
+        if consumed == prefix_chars {
+            if ch.is_ascii_alphanumeric()
+                && after[..offset].chars().next_back().is_some_and(|prev| prev.is_ascii_alphanumeric())
+            {
+                return None;
+            }
+            return Some(after[offset..].trim());
+        }
+        consumed += ch.to_lowercase().count();
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asr::local::companion_provider::FinalSpeechCoverage;
+    use crate::recorder::AudioConsumer;
+
+    #[test]
+    fn exact_context_suffix_uses_committed_lexical_boundary() {
+        assert_eq!(exact_context_suffix("一个电子。", "一个电子组成。"), Some("组成。"));
+        assert_eq!(exact_context_suffix("great inter", "great internal conflict"), None);
+        assert_eq!(exact_context_suffix("looks great", "looks wrong today"), None);
+        assert_eq!(exact_context_suffix("looks great", "looks great."), None);
+        assert_eq!(exact_context_suffix("a good note", "a good note today"), Some("today"));
+    }
+
+    #[tokio::test]
+    async fn tail_candidate_will_not_block_an_immediate_stop() {
+        let asr = CompanionDictationAsr::new(CompanionModel::Paraformer);
+        let captured = 64_000;
+        let delivered = 51_200;
+        asr.consume_pcm_chunk(&vec![0; captured * 2]);
+        {
+            let mut prefix = asr.local_phrase_prefix.lock().await;
+            prefix.end_ms = 3_200;
+            prefix.raw_text = "保留已写入的正文。".into();
+        }
+        let (_unfinished, result) = oneshot::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *asr.tail_recovery.pending.lock() = Some(PendingReview {
+            checkpoint: delivered, result, cancelled: Arc::clone(&cancelled),
+        });
+        let (seal, coverage) = oneshot::channel();
+        seal.send(FinalSpeechCoverage {
+            analyzed_from: 0, analyzed_through: captured as u64,
+            last_possible_speech_end: Some(delivered as u64),
+        }).unwrap();
+        let finalized = tokio::time::timeout(Duration::from_millis(100),
+            asr.transcribe(Some(coverage), Duration::from_secs(5))).await.unwrap().unwrap();
+        assert_eq!(finalized.text, "保留已写入的正文。");
+        assert!(cancelled.load(Ordering::Acquire));
+    }
+}

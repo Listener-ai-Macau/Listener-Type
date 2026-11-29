@@ -3126,6 +3126,7 @@ struct LocalWakeConfirmation {
     // Exact PCM consumed by the selected primary/focus result, in the
     // caller's candidate coordinate. Text timestamps remain a separate proof.
     source_window: Option<LocalConfirmationCoverage>,
+    activation_text: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
 }
 
 #[cfg(target_os = "windows")]
@@ -3932,6 +3933,7 @@ fn run_local_wake_confirmation_once(
         inference_ms: result.inference_ms,
         snapshot_pcm_ms,
         recovered_keyword_end_seconds: None,
+        activation_text: result.activation_text,
         source_window: context.source_origin_bytes.checked_add(pcm.len()).map(|end_bytes| {
             LocalConfirmationCoverage {
                 start_bytes: context.source_origin_bytes,

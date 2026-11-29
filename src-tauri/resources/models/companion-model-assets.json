@@ -1,0 +1,40 @@
+{
+  "companion-paraformer-large": {
+    "files": {
+      "model.int8.onnx": {
+        "sha256": "8234905D74DB17F7466A1CD110CE20F57C1FF9C1FC95DB0615D8931955DA5C54",
+        "bytes": 237664716
+      },
+      "tokens.txt": {
+        "sha256": "59ABA8873A2ED1E122C25FEE421E25F283B63290EFBDE85C1F01A853D83CB6E6",
+        "bytes": 75756
+      }
+    },
+    "license": "resources/vad-runtime/sherpa-onnx.APACHE-2.0.txt",
+    "notice": [
+      "FunASR Paraformer Large INT8.",
+      "Upstream: https://www.modelscope.cn/models/iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-pytorch",
+      "Listener Type verifies the model and token files against this manifest."
+    ]
+  },
+  "companion-sensevoice": {
+    "files": {
+      "model.int8.onnx": {
+        "sha256": "C71F0CE00BEC95B07744E116345E33D8CBBE08CEF896382CF907BF4B51A2CD51",
+        "bytes": 239233841
+      },
+      "tokens.txt": {
+        "sha256": "F449EB28DC567533D7FA59BE34E2ABCA8784F771850C78A47FB731A31429A1DC",
+        "bytes": 315894
+      }
+    },
+    "license": "resources/models/SenseVoice.MODEL_LICENSE.txt",
+    "notice": [
+      "SenseVoiceSmall by FunAudioLLM / FunASR.",
+      "Original model: https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
+      "Sherpa-ONNX INT8 conversion: https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07",
+      "Listener Type verifies the model and token files against this manifest."
+    ],
+    "downloadBase": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/"
+  }
+}

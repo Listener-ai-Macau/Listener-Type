@@ -1,0 +1,555 @@
+pub(crate) const PARAFORMER_PROVIDER_ID: &str = "companion-paraformer-large";
+pub(crate) const SENSEVOICE_PROVIDER_ID: &str = "companion-sensevoice";
+pub(crate) const RETIRED_WHISPER_PROVIDER_ID: &str = "foundry-local-whisper";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CompanionModel {
+    Paraformer,
+    SenseVoice,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CompanionPreview {
+    Deferred,
+    Decoded(String),
+}
+
+#[cfg(target_os = "windows")]
+pub(super) const WEIGHTS_FILE: &str = "model.int8.onnx";
+#[cfg(target_os = "windows")]
+pub(super) const TOKENS_FILE: &str = "tokens.txt";
+
+#[cfg(target_os = "windows")]
+#[derive(serde::Deserialize)]
+pub(super) struct ModelFile {
+    pub(super) sha256: String,
+    pub(super) bytes: u64,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ModelAssets {
+    pub(super) files: std::collections::BTreeMap<String, ModelFile>,
+    pub(super) download_base: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+static MODEL_ASSETS: std::sync::LazyLock<std::collections::BTreeMap<String, ModelAssets>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../resources/models/companion-model-assets.json"))
+            .expect("valid bundled Companion model asset manifest")
+    });
+
+impl CompanionModel {
+    pub(crate) fn from_provider(id: &str) -> Option<Self> {
+        match canonical_provider(id.trim()) {
+            PARAFORMER_PROVIDER_ID => Some(Self::Paraformer),
+            SENSEVOICE_PROVIDER_ID => Some(Self::SenseVoice),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn provider_id(self) -> &'static str {
+        match self {
+            Self::Paraformer => PARAFORMER_PROVIDER_ID,
+            Self::SenseVoice => SENSEVOICE_PROVIDER_ID,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Paraformer => "Paraformer Large",
+            Self::SenseVoice => "SenseVoice",
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn bundled_dir(self) -> Option<std::path::PathBuf> {
+        let root = std::env::current_exe().ok()?.parent()?.join("resources/models");
+        #[cfg(test)]
+        let root = std::env::var_os("LISTENER_TEST_LOCAL_MODEL_ROOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or(root);
+        let dir = root.join(self.provider_id());
+        self.assets().files.keys().all(|name| dir.join(name).is_file())
+            .then_some(dir)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn model_dir(self) -> Option<std::path::PathBuf> {
+        self.bundled_dir().or_else(|| {
+            (self == Self::SenseVoice).then(super::companion_download::ready_dir).flatten()
+        })
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn assets(self) -> &'static ModelAssets {
+        &MODEL_ASSETS[self.provider_id()]
+    }
+}
+
+pub(crate) fn is_provider(id: &str) -> bool {
+    CompanionModel::from_provider(id).is_some()
+}
+
+pub(crate) fn canonical_provider(id: &str) -> &str {
+    if id.trim().eq_ignore_ascii_case(PARAFORMER_PROVIDER_ID)
+        || (cfg!(target_os = "windows")
+            && (id.trim().eq_ignore_ascii_case(RETIRED_WHISPER_PROVIDER_ID) || super::is_local_qwen3(id)))
+    {
+        PARAFORMER_PROVIDER_ID
+    } else if id.trim().eq_ignore_ascii_case(SENSEVOICE_PROVIDER_ID) {
+        SENSEVOICE_PROVIDER_ID
+    } else {
+        id
+    }
+}
+
+#[cfg(target_os = "windows")]
+const SAMPLE_RATE: usize = 16_000;
+#[cfg(target_os = "windows")]
+pub(crate) const MAX_CHUNK_PCM_BYTES: usize = 20 * SAMPLE_RATE * 2;
+#[cfg(target_os = "windows")]
+pub(crate) const MAX_LIVE_PHRASE_PCM_BYTES: usize = 60 * SAMPLE_RATE * 2;
+
+pub(crate) fn bundled_available() -> bool {
+    #[cfg(target_os = "windows")]
+    return CompanionModel::Paraformer.bundled_dir().is_some();
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+/// Use the multilingual model for new profiles when its files are ready.
+pub(crate) fn default_companion_provider() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    {
+        if CompanionModel::SenseVoice.model_dir().is_some() {
+            return Some(SENSEVOICE_PROVIDER_ID);
+        }
+        if bundled_available() {
+            return Some(PARAFORMER_PROVIDER_ID);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn prepare_for_selection(kind: CompanionModel) -> Result<(), String> {
+    if kind == CompanionModel::SenseVoice && kind.model_dir().is_none() {
+        super::companion_download::install_sensevoice().await.map_err(|error| format!("{error:#}"))?;
+    }
+    prepare(kind).await
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn is_digital_silence(pcm: &[u8]) -> bool {
+    !pcm.is_empty() && pcm.len() % 2 == 0 && pcm.iter().all(|&byte| byte == 0)
+}
+
+// Same quiet-boundary search used by Companion. Every source sample belongs
+// to one segment. The final shorter segment is passed through unchanged.
+#[cfg(target_os = "windows")]
+pub(crate) fn segment_end(pcm: &[u8]) -> usize {
+    if pcm.len() <= MAX_CHUNK_PCM_BYTES {
+        return pcm.len();
+    }
+    let preferred = 16 * SAMPLE_RATE;
+    let radius = SAMPLE_RATE * 12 / 100;
+    let earliest = 14 * SAMPLE_RATE;
+    let latest = 20 * SAMPLE_RATE - SAMPLE_RATE / 5;
+    let step = SAMPLE_RATE / 5;
+    (earliest..=latest)
+        .step_by(step)
+        .min_by_key(|&sample| {
+            let energy: u64 = pcm[(sample - radius)*2..(sample + radius)*2]
+                .chunks_exact(2)
+                .map(|x| u64::from(i16::from_le_bytes([x[0], x[1]]).unsigned_abs()))
+                .sum();
+            let distance_penalty = (sample.abs_diff(preferred) as u64) / 20;
+            energy * 5 + distance_penalty * 12
+        })
+        .unwrap_or(preferred) * 2
+}
+
+/// SenseVoice chooses a language for each decode. A clear pause inside an
+/// editor phrase is a safe boundary to recognize the languages independently.
+#[cfg(target_os = "windows")]
+fn sensevoice_segment_end(pcm: &[u8]) -> usize {
+    const FRAME_SAMPLES: usize = SAMPLE_RATE / 50;
+    const FRAME_BYTES: usize = FRAME_SAMPLES * 2;
+    const QUIET_FRAMES: usize = 20;
+    const MIN_SPEECH_FRAMES: usize = 25;
+    const MIN_AVERAGE_SIGNAL: u32 = 160;
+
+    let max_end = segment_end(pcm);
+    let mut voiced_frames = 0;
+    let mut quiet_frames = 0;
+    for (index, frame) in pcm[..max_end].chunks_exact(FRAME_BYTES).enumerate() {
+        let average = frame.chunks_exact(2)
+            .map(|bytes| u32::from(i16::from_le_bytes([bytes[0], bytes[1]]).unsigned_abs()))
+            .sum::<u32>() / FRAME_SAMPLES as u32;
+        if average > MIN_AVERAGE_SIGNAL {
+            if voiced_frames >= MIN_SPEECH_FRAMES && quiet_frames >= QUIET_FRAMES
+                && pcm.len().saturating_sub(index * FRAME_BYTES) >= MIN_SPEECH_FRAMES * FRAME_BYTES
+            {
+                // Give both utterances context and leave every sample in exactly one window.
+                return (index - quiet_frames / 2) * FRAME_BYTES;
+            }
+            voiced_frames += 1;
+            quiet_frames = 0;
+        } else if voiced_frames != 0 {
+            quiet_frames += 1;
+        }
+    }
+    max_end
+}
+
+#[cfg(target_os = "windows")]
+fn is_empty_local_decode(text: &str) -> bool {
+    // The local recognizer can emit sentence punctuation by itself on noise.
+    // Keep words and meaningful symbols, including a spoken ASCII "I".
+    text.chars().all(|ch| ch.is_whitespace() || matches!(
+        ch, '.' | ',' | '?' | '!' | ';' | ':' | '、' | '。' | '，' | '？' | '！' | '；' | '：' | '…' | '．'
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn decode_segments(
+    kind: CompanionModel,
+    mut remaining: &[u8],
+    mut decode: impl FnMut(&[u8]) -> Result<String, String>,
+) -> Result<(String, usize, usize), String> {
+    let mut fragments = Vec::new();
+    let mut empty_segments = 0;
+    while !remaining.is_empty() {
+        let end = match kind {
+            CompanionModel::Paraformer => segment_end(remaining),
+            CompanionModel::SenseVoice => sensevoice_segment_end(remaining),
+        };
+        let (segment, rest) = remaining.split_at(end);
+        remaining = rest;
+        if is_digital_silence(segment) {
+            continue;
+        }
+        let text = decode(segment)?;
+        let text = text.trim();
+        if is_empty_local_decode(text) {
+            empty_segments += 1;
+        } else {
+            fragments.push(text.to_owned());
+        }
+    }
+    Ok((fragments.join("\n"), fragments.len(), empty_segments))
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::time::{Duration, Instant};
+
+    use parking_lot::Mutex;
+
+    use super::{decode_segments, is_digital_silence, is_empty_local_decode, CompanionModel, CompanionPreview};
+    use crate::asr::local::paraformer::SherpaOfflineRecognizer;
+
+    struct LocalModel {
+        kind: CompanionModel,
+        runtime: SherpaOfflineRecognizer,
+        last_used: Instant,
+    }
+
+    impl LocalModel {
+        fn is_idle(&self, limit: Duration) -> bool {
+            self.last_used.elapsed() >= limit
+        }
+    }
+
+    // Sherpa's recognizer and streams are used serially under MODEL with the
+    // bundled CPU runtime. No stream or pointer leaves the blocking worker.
+    unsafe impl Send for LocalModel {}
+
+    static MODEL: Mutex<Option<LocalModel>> = Mutex::new(None);
+
+    fn with_model<T>(kind: CompanionModel, run: impl FnOnce(&SherpaOfflineRecognizer) -> Result<T, String>) -> Result<T, String> {
+        let mut slot = MODEL.lock();
+        if slot.as_ref().is_some_and(|model| model.kind != kind) {
+            // Keep at most one dictation recognizer resident. The recording
+            // pins its chosen kind, even if settings change after it starts.
+            drop(slot.take());
+        }
+        if slot.is_none() {
+            let path = kind.model_dir()
+                .ok_or_else(|| format!("{} files are missing. Install Listener Type with the model.", kind.label()))?;
+            let model = SherpaOfflineRecognizer::load_companion(&path, kind)?;
+            model.warm_up()?;
+            *slot = Some(LocalModel {
+                kind,
+                runtime: model,
+                last_used: Instant::now(),
+            });
+            log::info!("[local-dictation] verified CPU model ready provider={}", kind.provider_id());
+        }
+        let model = slot.as_mut().expect("local model initialized");
+        let result = run(&model.runtime);
+        model.last_used = Instant::now();
+        result
+    }
+
+    pub(crate) async fn prepare(kind: CompanionModel) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || with_model(kind, |_| Ok(())))
+            .await.map_err(|error| error.to_string())?
+    }
+
+    /// A preview only borrows an already warm and currently available recognizer.
+    pub(crate) async fn preview(kind: CompanionModel, pcm: Vec<u8>) -> Result<CompanionPreview, String> {
+        if pcm.is_empty() || is_digital_silence(&pcm) {
+            return Ok(CompanionPreview::Decoded(String::new()));
+        }
+        tokio::task::spawn_blocking(move || {
+            let Some(mut slot) = MODEL.try_lock() else { return Ok(CompanionPreview::Deferred); };
+            let Some(model) = slot.as_mut().filter(|model| model.kind == kind) else {
+                return Ok(CompanionPreview::Deferred);
+            };
+            let result = if kind == CompanionModel::SenseVoice {
+                decode_segments(kind, &pcm, |segment| model.runtime.decode_companion_dictation(segment))
+                    .map(|(text, _, _)| text)
+            } else {
+                model.runtime.decode_companion_dictation(&pcm)
+            };
+            model.last_used = Instant::now();
+            result.map(|text| CompanionPreview::Decoded(
+                if is_empty_local_decode(&text) { String::new() } else { text }
+            ))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    #[tokio::test]
+    async fn companion_preview_distinguishes_busy_slot_from_silent_audio() {
+        let slot = MODEL.lock();
+        let kind = CompanionModel::SenseVoice;
+        let pcm = 20_i16.to_le_bytes().repeat(512);
+        assert_eq!(preview(kind, pcm).await.unwrap(), CompanionPreview::Deferred);
+        assert_eq!(
+            preview(kind, vec![0; 1024]).await.unwrap(),
+            CompanionPreview::Decoded(String::new()),
+        );
+        drop(slot);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled companion models and neutral PCM fixture"]
+    async fn companion_preview_recovers_the_same_pcm_after_model_contention() {
+        let pcm = std::fs::read(
+            std::env::var_os("LISTENER_PREVIEW_CONTENTION_PCM").unwrap()
+        ).unwrap();
+        for kind in [CompanionModel::SenseVoice, CompanionModel::Paraformer] {
+            prepare(kind).await.unwrap();
+            let clean = preview(kind, pcm.clone()).await.unwrap();
+            assert!(matches!(&clean, CompanionPreview::Decoded(text) if !text.trim().is_empty()));
+            {
+                let _busy = MODEL.lock();
+                assert_eq!(
+                    preview(kind, pcm.clone()).await.unwrap(),
+                    CompanionPreview::Deferred,
+                );
+            }
+            assert_eq!(preview(kind, pcm.clone()).await.unwrap(), clean);
+        }
+    }
+
+    pub(crate) async fn transcribe(
+        kind: CompanionModel,
+        pcm: std::sync::Arc<[u8]>,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        if pcm.is_empty() || pcm.len() % 2 != 0 {
+            return Err("invalid PCM for local dictation".into());
+        }
+        let deadline = Instant::now() + timeout;
+        let decode = tokio::task::spawn_blocking(move || {
+            with_model(kind, |model| {
+                let started = Instant::now();
+                let (text, segments, empty_segments) = decode_segments(kind, &pcm, |segment| {
+                    if Instant::now() >= deadline {
+                        return Err("Local transcription timed out".into());
+                    }
+                    model.decode_companion_dictation(segment)
+                })?;
+                log::info!("[local-dictation] final decode provider={} audio_ms={} inference_ms={} segments={segments} empty_segments={empty_segments} chars={}",
+                    kind.provider_id(), pcm.len() / 32, started.elapsed().as_millis(), text.chars().count());
+                Ok(text)
+            })
+        });
+        tokio::time::timeout(timeout, decode)
+            .await
+            .map_err(|_| "Local transcription timed out".to_string())?
+            .map_err(|error| error.to_string())?
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    #[ignore = "requires existing local SenseVoice weights and public/synthetic PCM"]
+    async fn sensevoice_wake_probe_reuses_the_dictation_model_and_returns_source_times() {
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("LISTENER_TEST_SENSEVOICE_WAKE_DIR").unwrap()
+        );
+        release().await;
+        prepare(CompanionModel::SenseVoice).await.unwrap();
+        let initial = with_model(CompanionModel::SenseVoice, |model| {
+            Ok(model as *const SherpaOfflineRecognizer as usize)
+        }).unwrap();
+        for (name, accepted, window_ms) in [
+            ("en_wake_and_body", &["hellolistener"][..], 880),
+            ("mix_wake_and_body", &["小c比", "小c笔"][..], 880),
+            ("public_yue", &["呢几个字", "呢幾個字"][..], 1_680),
+        ] {
+            let pcm = std::fs::read(dir.join(format!("{name}.pcm"))).unwrap();
+            let pcm = &pcm[..window_ms * 32];
+            let started = Instant::now();
+            let result = with_model(CompanionModel::SenseVoice, |model| {
+                assert_eq!(model as *const SherpaOfflineRecognizer as usize, initial);
+                model.probe_wake_candidate(pcm)
+            }).unwrap();
+            let text = result.text.chars().filter(|ch| ch.is_alphanumeric())
+                .flat_map(char::to_lowercase).collect::<String>();
+            assert!(accepted.iter().any(|phrase| text.starts_with(phrase)), "{name}: {text}");
+            assert!(!result.tokens.is_empty(), "{name}");
+            assert_eq!(result.tokens.len(), result.timestamps.len(), "{name}");
+            assert!(result.timestamps.iter().all(|&time| {
+                time.is_finite() && time >= 0.0 && time <= window_ms as f32 / 1000.0
+            }), "{name}: {:?}", result.timestamps);
+            assert!(result.timestamps.windows(2).all(|pair| pair[0] <= pair[1]), "{name}");
+            println!("{name}: inference={}ms tokens={} first={:.2}s last={:.2}s",
+                started.elapsed().as_millis(), result.tokens.len(), result.timestamps[0],
+                result.timestamps.last().unwrap());
+        }
+        assert!(release_if_idle(Duration::ZERO, || true).await);
+        assert!(MODEL.lock().is_none());
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    #[ignore = "requires verified Companion models and public SenseVoice PCM fixtures"]
+    async fn sensevoice_decodes_mandarin_english_and_cantonese_on_the_shared_runtime() {
+        let dir = std::path::PathBuf::from(std::env::var_os("LISTENER_TEST_SENSEVOICE_PCM_DIR").unwrap());
+        prepare(CompanionModel::Paraformer).await.unwrap();
+        assert_eq!(MODEL.lock().as_ref().unwrap().kind, CompanionModel::Paraformer);
+
+        let mut mixed = Vec::new();
+        for language in ["zh", "en", "yue"] {
+            let pcm = std::fs::read(dir.join(format!("{language}.pcm"))).unwrap();
+            let text = transcribe(CompanionModel::SenseVoice, pcm.clone().into(), Duration::from_secs(10))
+                .await.unwrap();
+            assert!(!text.is_empty(), "{language} transcript was empty");
+            if language == "en" {
+                assert!(text.chars().any(|ch| ch.is_ascii_alphabetic()));
+            } else {
+                assert!(text.chars().any(|ch| ('\u{3400}'..='\u{9fff}').contains(&ch)));
+            }
+            println!("{language}: {text}");
+            mixed.extend(pcm);
+            mixed.extend(vec![0; 16_000]);
+        }
+        let text = transcribe(CompanionModel::SenseVoice, mixed.into(), Duration::from_secs(10))
+            .await.unwrap();
+        assert!(text.chars().any(|ch| ch.is_ascii_alphabetic()), "{text}");
+        assert!(text.chars().any(|ch| ('\u{3400}'..='\u{9fff}').contains(&ch)), "{text}");
+        println!("mixed: {text}");
+        assert_eq!(MODEL.lock().as_ref().unwrap().kind, CompanionModel::SenseVoice);
+        prepare(CompanionModel::Paraformer).await.unwrap();
+        assert_eq!(MODEL.lock().as_ref().unwrap().kind, CompanionModel::Paraformer);
+    }
+
+    pub(crate) async fn release() {
+        let _ = tokio::task::spawn_blocking(|| drop(MODEL.lock().take())).await;
+    }
+
+    pub(crate) async fn release_if_idle(
+        limit: Duration,
+        can_release: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
+        // Avoid dispatching work when the cache is empty, busy, or still warm.
+        if !MODEL
+            .try_lock()
+            .is_some_and(|slot| slot.as_ref().is_some_and(|model| model.is_idle(limit)))
+        {
+            return false;
+        }
+        tokio::task::spawn_blocking(move || {
+            let mut slot = MODEL.lock();
+            if !slot.as_ref().is_some_and(|model| model.is_idle(limit)) || !can_release() {
+                return false;
+            }
+            drop(slot.take());
+            true
+        })
+        .await
+        .unwrap_or(false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) use windows::{prepare, preview, release, release_if_idle, transcribe};
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn companion_digital_silence_guard_does_not_discard_low_amplitude_voice() {
+        let mut pcm = vec![0; SAMPLE_RATE * 2];
+        assert!(is_digital_silence(&pcm));
+        pcm[842] = 1;
+        assert!(!is_digital_silence(&pcm));
+        assert!(!is_digital_silence(&[]));
+        assert!(!is_digital_silence(&[0]));
+    }
+
+    #[test]
+    fn companion_keeps_recognized_speech_when_the_next_segment_is_blank() {
+        let pcm = vec![1; 22 * SAMPLE_RATE * 2];
+        for blank in ["", "。", ". …"] {
+            let mut responses = ["这两句已经识别出来了。", blank].into_iter();
+            let (text, segments, empty_segments) = decode_segments(CompanionModel::Paraformer, &pcm, |_| {
+                Ok(responses.next().expect("two segments").to_owned())
+            })
+            .expect("blank recognition is a successful segment");
+            assert_eq!(text, "这两句已经识别出来了。");
+            assert_eq!((segments, empty_segments), (1, 1));
+            assert!(responses.next().is_none());
+        }
+    }
+
+    #[test]
+    fn companion_only_sentence_punctuation_is_blank_but_words_and_symbols_are_kept() {
+        let pcm = vec![1; SAMPLE_RATE * 2];
+        for kind in [CompanionModel::Paraformer, CompanionModel::SenseVoice] {
+            assert_eq!(decode_segments(kind, &pcm, |_| Ok("。?!".into())).unwrap(), ("".into(), 0, 1));
+            for output in ["I.", "好。", "C++", "%", "1.5"] {
+                let decoded = decode_segments(kind, &pcm, |_| Ok(output.to_owned())).unwrap();
+                assert_eq!(decoded, (output.to_owned(), 1, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn companion_long_capture_keeps_the_tail_and_bounds_each_chunk() {
+        let mut pcm = Vec::new();
+        for _ in 0..(45 * SAMPLE_RATE + 5) {
+            pcm.extend_from_slice(&800_i16.to_le_bytes());
+        }
+        pcm[16 * SAMPLE_RATE * 2..16 * SAMPLE_RATE * 2 + SAMPLE_RATE].fill(0);
+        let mut cursor = 0;
+        let mut chunks = 0;
+        while cursor < pcm.len() {
+            let size = segment_end(&pcm[cursor..]);
+            assert!(size > 0 && size <= MAX_CHUNK_PCM_BYTES && size % 2 == 0);
+            cursor += size;
+            chunks += 1;
+        }
+        assert_eq!(cursor, pcm.len());
+        assert_eq!(chunks, 3);
+    }
+}

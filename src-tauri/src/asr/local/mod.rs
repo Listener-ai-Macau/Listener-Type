@@ -1,7 +1,6 @@
 //! 本地 ASR 引擎入口。
 //!
-//! 当前只在 macOS 编入 antirez/qwen-asr (纯 C + Accelerate)；Windows 端
-//! 的本地推理路径见 issue #256，本期不实现。
+//! macOS 使用 Qwen3-ASR，Windows 使用共享的 Companion 本地模型适配层。
 
 pub mod cache;
 pub mod download;
@@ -12,7 +11,9 @@ mod wake_audio;
 mod local_provider;
 pub mod models;
 pub mod paraformer;
-pub(crate) mod companion_paraformer;
+pub(crate) mod companion_models;
+#[cfg(target_os = "windows")]
+mod companion_download;
 #[cfg(target_os = "windows")]
 pub(crate) mod punctuation;
 pub mod test_run;

@@ -4356,6 +4356,24 @@ impl EmbeddedStreamingDictation {
             capsule_audio_ms,
             candidate.early_capsule_session_id.is_some(),
         );
+        #[cfg(target_os = "windows")]
+        if enrolled_owner_matched
+            && phrase_signal == denzic_voice_activation_v1_core::PhraseSignal::LocalTranscript
+            && crate::asr::local::companion_models::is_provider(&session.active_asr)
+        {
+            let retained = candidate_slice_range(candidate.pcm_base_offset, 0, candidate.pcm.len());
+            let intent = candidate.complete_local_wake_intent.zip(retained);
+            let text = intent.and_then(|(proof, retained)| proof.text_for_retained_audio(retained));
+            if let Some(guard) = inner.embedded_audio_automatic_wake_guard.lock().as_mut()
+                .filter(|guard| guard.session_id == session.session_id)
+            {
+                guard.local_activation_text = text;
+                if text.is_some_and(|text| text.needs_wake_only_replay()) {
+                    guard.local_wake_replay = intent
+                        .and_then(|(proof, _)| proof.wake_replay_source(&candidate.pcm));
+                }
+            }
+        }
         // Only a real keyword timeline can be translated into the retained
         // ASR audio clock. Local-only matches use an approximate end and must
         // not authorize removal of a spoken prefix.

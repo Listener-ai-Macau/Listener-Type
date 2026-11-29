@@ -3264,6 +3264,34 @@ mod tests {
     }
 
     #[test]
+    fn legacy_asr_provider_marker_migration_preserves_existing_provider() {
+        use crate::asr::local::companion_models::{PARAFORMER_PROVIDER_ID, SENSEVOICE_PROVIDER_ID};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "listener-type-asr-provider-marker-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&tmp).expect("create temp dir");
+        let path = tmp.join("preferences.json");
+        for provider in ["volcengine", SENSEVOICE_PROVIDER_ID, PARAFORMER_PROVIDER_ID] {
+            let original = serde_json::json!({ "activeAsrProvider": provider });
+            fs::write(&path, serde_json::to_vec(&original).unwrap()).expect("write legacy prefs");
+
+            let prefs = read_preferences(&path).expect("read prefs");
+            assert_eq!(prefs.active_asr_provider, provider);
+            assert!(prefs.active_asr_provider_default_migrated);
+
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).expect("read saved prefs"))
+                    .expect("decode saved prefs");
+            assert_eq!(saved["activeAsrProvider"].as_str(), Some(provider));
+            assert_eq!(saved["activeAsrProviderDefaultMigrated"].as_bool(), Some(true));
+            assert_eq!(read_preferences(&path).unwrap().active_asr_provider, provider);
+        }
+        fs::remove_dir_all(tmp).expect("remove test prefs");
+    }
+
+    #[test]
     fn legacy_windows_whisper_selection_migrates_to_the_companion_provider() {
         let tmp: PathBuf = std::env::temp_dir().join(format!(
             "listener-type-asr-provider-prefs-test-{}",
@@ -3282,9 +3310,9 @@ mod tests {
 
         let prefs = read_preferences(&path).expect("read prefs");
         let expected = if cfg!(target_os = "windows") {
-            crate::asr::local::companion_paraformer::PROVIDER_ID
+            crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID
         } else {
-            crate::asr::local::companion_paraformer::RETIRED_WHISPER_PROVIDER_ID
+            crate::asr::local::companion_models::RETIRED_WHISPER_PROVIDER_ID
         };
         assert_eq!(
             prefs.active_asr_provider,

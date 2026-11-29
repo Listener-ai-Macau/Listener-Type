@@ -964,6 +964,100 @@ fn active_capture_recovery_fact(
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum ActiveHeartbeatRecovery {
+    #[default]
+    None,
+    AwaitingPcm { session_id: u32, failed_at: Instant },
+    ProbeQueued { session_id: u32, failed_at: Instant },
+    Probing { session_id: u32, failed_at: Instant },
+}
+
+impl ActiveHeartbeatRecovery {
+    fn admit_pcm(&mut self, session_id: Option<u32>, link_active: bool) -> bool {
+        let Self::AwaitingPcm { session_id: expected, failed_at } = *self else {
+            return false;
+        };
+        if !link_active || session_id != Some(expected) {
+            *self = Self::None;
+            return false;
+        }
+        *self = Self::ProbeQueued { session_id: expected, failed_at };
+        true
+    }
+
+    fn begin_probe(&mut self) -> bool {
+        let Self::ProbeQueued { session_id, failed_at } = *self else {
+            return false;
+        };
+        *self = Self::Probing { session_id, failed_at };
+        true
+    }
+
+    fn finish_probe(
+        &mut self,
+        session_id: Option<u32>,
+        link_active: bool,
+    ) -> Option<Instant> {
+        let Self::Probing { session_id: expected, failed_at } = std::mem::take(self) else {
+            return None;
+        };
+        (link_active && session_id == Some(expected)).then_some(failed_at)
+    }
+
+    fn invalidate(&mut self) -> bool {
+        matches!(std::mem::take(self), Self::ProbeQueued { .. } | Self::Probing { .. })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn heartbeat_recovery_requires_new_pcm_and_one_matching_control_receipt() {
+    let failed_at = Instant::now();
+    let awaiting = || ActiveHeartbeatRecovery::AwaitingPcm { session_id: 42, failed_at };
+
+    let mut recovery = awaiting();
+    assert!(!recovery.begin_probe());
+    assert!(recovery.admit_pcm(Some(42), true));
+    assert!(!recovery.admit_pcm(Some(42), true));
+    assert!(recovery.begin_probe());
+    assert!(!recovery.begin_probe());
+    assert_eq!(recovery.finish_probe(Some(42), true), Some(failed_at));
+    assert_eq!(recovery.finish_probe(Some(42), true), None);
+
+    for (session_id, active) in [(Some(41), true), (Some(42), false), (None, true)] {
+        let mut recovery = awaiting();
+        assert!(!recovery.admit_pcm(session_id, active));
+        assert!(!recovery.begin_probe());
+
+        let mut recovery = awaiting();
+        assert!(recovery.admit_pcm(Some(42), true));
+        assert!(recovery.begin_probe());
+        assert_eq!(recovery.finish_probe(session_id, active), None);
+    }
+
+    let mut recovery = awaiting();
+    assert!(recovery.admit_pcm(Some(42), true));
+    assert!(recovery.begin_probe());
+    assert!(recovery.invalidate());
+    assert!(!recovery.begin_probe());
+    assert_eq!(recovery.finish_probe(Some(42), true), None);
+}
+
+fn capture_link_status(
+    cleanup: &NotifyCleanup,
+) -> (Option<BluetoothConnectionStatus>, Option<GattSessionStatus>) {
+    (
+        cleanup.target.device.as_ref().and_then(|device| device.ConnectionStatus().ok()),
+        cleanup.target.session.as_ref().and_then(|session| session.SessionStatus().ok()),
+    )
+}
+
+fn capture_link_is_active(cleanup: &NotifyCleanup) -> bool {
+    let (device, gatt) = capture_link_status(cleanup);
+    device == Some(BluetoothConnectionStatus::Connected) && gatt == Some(GattSessionStatus::Active)
+}
+
 /// Windows can deliver a queued `ConnectionStatusChanged(Disconnected)` callback
 /// while the GATT session is still active and an audio capture is receiving
 /// packets. Treat that callback as advisory for the active capture: a real
@@ -973,19 +1067,10 @@ fn stale_disconnect_signal_after_reconnect(
     cleanup: &NotifyCleanup,
     collector: &crate::embedded_audio::SessionCollector,
 ) -> bool {
-    let device_connected = cleanup.target.device.as_ref().is_some_and(|device| {
-        device
-            .ConnectionStatus()
-            .is_ok_and(|status| status == BluetoothConnectionStatus::Connected)
-    });
-    let session_active = cleanup.target.session.as_ref().is_some_and(|session| {
-        session
-            .SessionStatus()
-            .is_ok_and(|status| status == GattSessionStatus::Active)
-    });
+    let (device, gatt) = capture_link_status(cleanup);
     should_ignore_stale_disconnect_status(
-        device_connected,
-        session_active,
+        device == Some(BluetoothConnectionStatus::Connected),
+        gatt == Some(GattSessionStatus::Active),
         collector_has_active_recoverable_session(collector),
     )
 }
@@ -1289,15 +1374,27 @@ fn capture_notification_events_until_cancelled_impl(
     let mut ec11_recovery_prepare_disconnect_deadline: Option<Instant> = None;
     let mut ec11_recovery_disconnect_deadline: Option<Instant> = None;
     let mut consecutive_type_heartbeat_failures = 0u32;
+    let mut latest_segment_pcm: Option<(u32, Instant)> = None;
+    let mut heartbeat_recovery = ActiveHeartbeatRecovery::default();
     let mut next_pipeline_snapshot_at = Instant::now();
     loop {
         cleanup.poll_audio_control_requests(&control_rx);
         let now = Instant::now();
-        if cleanup.take_type_heartbeat_preempted() {
-            next_type_heartbeat = Some(now);
-            log::info!(
-                "[embedded-ble] capture #{capture_id}: Type heartbeat rescheduled immediately after active audio control"
-            );
+        match cleanup.take_type_heartbeat_preempted() {
+            Some(BackgroundTypeControlKind::Heartbeat) => {
+                next_type_heartbeat = Some(now);
+                log::info!(
+                    "[embedded-ble] capture #{capture_id}: Type heartbeat rescheduled immediately after active audio control"
+                );
+            }
+            Some(BackgroundTypeControlKind::HeartbeatRecheck) => {
+                heartbeat_recovery.invalidate();
+                cleanup.mark_control_readiness(CaptureControlState::Quarantined);
+                log::info!(
+                    "[embedded-ble] capture #{capture_id}: control recheck preempted by recording control; fresh GATT required"
+                );
+            }
+            _ => {}
         }
         if now >= next_pipeline_snapshot_at {
             pipeline_observation.snapshot("capture_poll", false);
@@ -1314,7 +1411,7 @@ fn capture_notification_events_until_cancelled_impl(
             return Err(background_listener_deferred_for_ota_error());
         }
         let mut heartbeat_outcome = match cleanup.poll_periodic_type_heartbeat() {
-            Some((BackgroundTypeControlKind::Heartbeat, result)) => Some(result),
+            Some((kind @ (BackgroundTypeControlKind::Heartbeat | BackgroundTypeControlKind::HeartbeatRecheck), result)) => Some((kind, result)),
             Some((BackgroundTypeControlKind::LosslessRecovery, result)) => {
                 match result {
                     Ok(()) => log::info!("[embedded-ble] capture #{capture_id}: lossless audio capability restored after heartbeat recovery"),
@@ -1332,23 +1429,67 @@ fn capture_notification_events_until_cancelled_impl(
             // The audio/control queue was drained above. Start one write and
             // return to PCM/ENSURE/STOP while WinRT completes it; active audio
             // must not stretch the visible readiness lease to 30 seconds.
-            if let Err(err) = cleanup.begin_periodic_type_heartbeat() {
-                heartbeat_outcome = Some(Err(err));
+            let kind = if heartbeat_recovery.begin_probe() {
+                BackgroundTypeControlKind::HeartbeatRecheck
+            } else {
+                BackgroundTypeControlKind::Heartbeat
+            };
+            if let Err(err) = cleanup.begin_background_type_control(kind) {
+                heartbeat_outcome = Some((kind, Err(err)));
             }
             next_type_heartbeat = Some(now + TYPE_HEARTBEAT_INTERVAL);
         }
-        if let Some(outcome) = heartbeat_outcome {
+        if let Some((kind, mut outcome)) = heartbeat_outcome {
+            let is_recheck = kind == BackgroundTypeControlKind::HeartbeatRecheck;
+            let recheck_started = if is_recheck {
+                let proof = heartbeat_recovery.finish_probe(
+                    collector.stats().session_id,
+                    capture_link_is_active(&cleanup),
+                );
+                if proof.is_none() && outcome.is_ok() {
+                    outcome = Err("heartbeat recheck completed after the capture or link changed".into());
+                }
+                proof
+            } else {
+                None
+            };
             if let Err(err) = outcome {
-                cleanup.mark_control_readiness(CaptureControlState::Unavailable);
+                cleanup.mark_control_readiness(if is_recheck {
+                    CaptureControlState::Quarantined
+                } else {
+                    CaptureControlState::Unavailable
+                });
                 consecutive_type_heartbeat_failures =
                     consecutive_type_heartbeat_failures.saturating_add(1);
                 let reason = format!("{err}; BLE audio/control response missing");
-                if collector_has_active_recoverable_session(&collector) {
-                    let stats = collector.stats();
+                let stats = collector.stats();
+                let (device, gatt) = capture_link_status(&cleanup);
+                let last_pcm_ms = latest_segment_pcm.filter(|(session, _)| Some(*session) == stats.session_id)
+                    .map(|(_, at)| now.saturating_duration_since(at).as_millis());
+                let active_session = collector_has_active_recoverable_session(&collector);
+                log::info!(
+                    "[embedded-ble] capture #{capture_id}: heartbeat fault session_id={:?} active_session={active_session} device={device:?} gatt={gatt:?} last_current_pcm_ms={last_pcm_ms:?} consecutive_failures={consecutive_type_heartbeat_failures}",
+                    stats.session_id,
+                );
+                if is_recheck {
+                    log::warn!("[embedded-ble] capture #{capture_id}: heartbeat recheck failed; fresh GATT target required: {err}");
+                } else if active_session {
                     if link_recovery_deadline.is_none() {
                         link_recovery_deadline =
                             Some(now + ACTIVE_CAPTURE_LINK_RECOVERY_TIMEOUT);
                         link_recovery_reason = Some(reason.clone());
+                        if consecutive_type_heartbeat_failures == 1
+                            && !notify_refresh_required_after_link_recovery
+                            && device == Some(BluetoothConnectionStatus::Connected)
+                            && gatt == Some(GattSessionStatus::Active)
+                        {
+                            if let Some(session_id) = stats.session_id {
+                                heartbeat_recovery = ActiveHeartbeatRecovery::AwaitingPcm {
+                                    session_id,
+                                    failed_at: now,
+                                };
+                            }
+                        }
                         log::warn!(
                             "[embedded-ble] capture #{capture_id}: {reason}; waiting for audio notify recovery (session_id={:?}, packets={}, timeout_ms={})",
                             stats.session_id,
@@ -1372,6 +1513,14 @@ fn capture_notification_events_until_cancelled_impl(
                     }
                 }
             } else {
+                if let Some(failed_at) = recheck_started {
+                    notify_refresh_required_after_link_recovery = false;
+                    log::info!(
+                        "[embedded-ble] capture #{capture_id}: acknowledged heartbeat recheck after {} ms; retaining GATT target (session_id={:?})",
+                        now.saturating_duration_since(failed_at).as_millis(),
+                        collector.stats().session_id,
+                    );
+                }
                 if consecutive_type_heartbeat_failures > 0 {
                     log::info!(
                         "[embedded-ble] capture #{capture_id}: Type heartbeat recovered after {consecutive_type_heartbeat_failures} failure(s)"
@@ -1447,6 +1596,7 @@ fn capture_notification_events_until_cancelled_impl(
                     cleanup.disable_notify();
                     return Ok(());
                 }
+                heartbeat_recovery.invalidate();
                 collector.reset();
                 stop_drain_deadline = None;
                 continue;
@@ -1545,6 +1695,7 @@ fn capture_notification_events_until_cancelled_impl(
                             cleanup.disable_notify();
                             return Ok(());
                         }
+                        heartbeat_recovery.invalidate();
                         collector.reset();
                         stop_drain_deadline = None;
                         continue;
@@ -1586,6 +1737,9 @@ fn capture_notification_events_until_cancelled_impl(
                 )
             }
             BleCaptureSignal::GattSessionInactive(reason) => {
+                if heartbeat_recovery.invalidate() {
+                    cleanup.mark_control_readiness(CaptureControlState::Quarantined);
+                }
                 log::warn!(
                     "[embedded-ble] capture #{capture_id}: {reason}; retaining the notify target because GATT Inactive is advisory until the device disconnects or heartbeat fails"
                 );
@@ -1606,7 +1760,11 @@ fn capture_notification_events_until_cancelled_impl(
                     );
                     continue;
                 }
-                cleanup.mark_control_readiness(CaptureControlState::Unavailable);
+                if heartbeat_recovery.invalidate() {
+                    cleanup.mark_control_readiness(CaptureControlState::Quarantined);
+                } else {
+                    cleanup.mark_control_readiness(CaptureControlState::Unavailable);
+                }
                 if ec11_recovery_disconnect_deadline.take().is_some() {
                     log::info!(
                         "[embedded-ble] capture #{capture_id}: firmware disconnect observed after EC11 recovery notice; releasing the retained GATT session for recovery arbitration"
@@ -1747,6 +1905,9 @@ fn capture_notification_events_until_cancelled_impl(
             collector_result.is_ok(),
             collector_result.as_ref().ok(),
         );
+        if recovery_fact == ActiveCaptureRecoveryFact::CurrentSegmentPcm {
+            latest_segment_pcm = collector.stats().session_id.map(|session| (session, Instant::now()));
+        }
         let link_recovered_after_valid_pcm = link_recovery_notification_pending
             && recovery_fact == ActiveCaptureRecoveryFact::CurrentSegmentPcm
             && take_active_capture_link_recovery_after_valid_pcm(
@@ -1754,13 +1915,21 @@ fn capture_notification_events_until_cancelled_impl(
                 &mut notify_refresh_required_after_link_recovery,
             );
         if link_recovered_after_valid_pcm {
-            cleanup.mark_control_readiness(CaptureControlState::Quarantined);
-            log::info!(
-                "[embedded-ble] capture #{capture_id}: link recovered after active-session disconnect through current-segment PCM; current recording may finish, but this notify/GATT target is quarantined: {}",
-                link_recovery_reason
-                    .take()
-                    .unwrap_or_else(|| "unknown".to_string())
-            );
+            let reason = link_recovery_reason.take().unwrap_or_else(|| "unknown".to_string());
+            if heartbeat_recovery.admit_pcm(collector.stats().session_id, capture_link_is_active(&cleanup)) {
+                // PCM preserves the current recording. Only a fresh GATT response
+                // can remove the requirement to reopen the channel at its boundary.
+                next_type_heartbeat = Some(Instant::now());
+                log::info!(
+                    "[embedded-ble] capture #{capture_id}: current PCM after heartbeat fault; rechecking active GATT control (session_id={:?}): {reason}",
+                    collector.stats().session_id,
+                );
+            } else {
+                cleanup.mark_control_readiness(CaptureControlState::Quarantined);
+                log::info!(
+                    "[embedded-ble] capture #{capture_id}: current audio recovered; keeping recording on quarantined GATT until terminal: {reason}"
+                );
+            }
         } else if link_recovery_notification_pending {
             log::warn!(
                 "[embedded-ble] capture #{capture_id}: active-session recovery notification qualification fact={recovery_fact:?}"
@@ -1805,6 +1974,7 @@ fn capture_notification_events_until_cancelled_impl(
                 log::info!(
                     "[embedded-ble] capture #{capture_id}: terminal cancel/error while continuous listening; keeping notify open for the next session"
                 );
+                heartbeat_recovery.invalidate();
                 collector.reset();
                 stop_drain_deadline = None;
                 continue;
@@ -1850,6 +2020,7 @@ fn capture_notification_events_until_cancelled_impl(
                     stats.received_pcm_bytes,
                     stats.received_packet_count
                 );
+                heartbeat_recovery.invalidate();
                 collector.reset();
                 stop_drain_deadline = None;
                 continue;

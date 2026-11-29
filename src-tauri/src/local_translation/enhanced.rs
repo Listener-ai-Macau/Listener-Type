@@ -4,9 +4,16 @@ use super::*;
 const MODEL_FILE: &str = "Hy-MT2-1.8B-Q4_K_M.gguf";
 const CRT: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 #[derive(Deserialize)]
-struct EnhancedCatalog { runtime: Asset, model: Asset }
+struct LanguagePair { source: String, target: String }
+
+#[derive(Deserialize)]
+struct EnhancedCatalog { runtime: Asset, model: Asset, pairs: Vec<LanguagePair> }
 fn assets() -> EnhancedCatalog {
     serde_json::from_str(include_str!("../../resources/translation/enhanced-catalog.json")).expect("compiled CPU translation assets")
+}
+
+pub(super) fn supports(source: &str, target: &str) -> bool {
+    assets().pairs.iter().any(|pair| pair.source == source && pair.target == target)
 }
 
 pub(super) fn status() -> Result<Status, String> {
@@ -20,8 +27,8 @@ pub(super) fn status() -> Result<Status, String> {
         supported: cfg!(all(target_os = "windows", target_arch = "x86_64")), runtime_ready,
         runtime_download_bytes: if base_ready { 0 } else { catalog().runtime.iter().map(|a| a.bytes).sum::<u64>() }
             + if manifest_ready(&root.join(&assets.runtime.id), false) { 0 } else { assets.runtime.bytes },
-        pairs: [("zh", "en"), ("en", "zh")].into_iter().map(|(source,target)| PairStatus {
-            source: source.into(), target: target.into(), download_bytes: if model_ready { 0 } else { assets.model.bytes }, ready,
+        pairs: assets.pairs.into_iter().map(|pair| PairStatus {
+            source: pair.source, target: pair.target, download_bytes: if model_ready { 0 } else { assets.model.bytes }, ready,
         }).collect(),
         preparing: PREPARING.load(Ordering::Acquire), received_bytes: RECEIVED.load(Ordering::Relaxed), expected_bytes: EXPECTED.load(Ordering::Relaxed),
     })

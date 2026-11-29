@@ -31,6 +31,8 @@ import {
   type LocalAsrTestResult,
 } from '../lib/localAsr';
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
+import { WINDOWS_LOCAL_ASR_MODELS } from './settings/shared';
+import type { WindowsLocalAsrModelId } from './settings/shared';
 import { detectOS } from '../components/WindowChrome';
 import { SelectLite } from '../components/ui/SelectLite';
 import { Btn, Card, Pill } from './_atoms';
@@ -54,7 +56,7 @@ export function LocalAsr() {
   const [remoteSizes, setRemoteSizes] = useState<Record<string, RemoteSize>>({});
   const [error, setError] = useState<string | null>(null);
   const [busyModelId, setBusyModelId] = useState<string | null>(null);
-  const [companionEnabling, setCompanionEnabling] = useState(false);
+  const [companionEnabling, setCompanionEnabling] = useState<WindowsLocalAsrModelId | null>(null);
   const [testingModelId, setTestingModelId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, LocalAsrTestResult | { error: string }>>({});
   const [engineStatus, setEngineStatus] = useState<LocalAsrEngineStatus | null>(null);
@@ -201,17 +203,17 @@ export function LocalAsr() {
     }
   };
 
-  const handleEnableCompanion = async () => {
+  const handleEnableCompanion = async (model: WindowsLocalAsrModelId) => {
     if (!prefs || companionEnabling) return;
-    setCompanionEnabling(true);
+    setCompanionEnabling(model);
     try {
       setError(null);
-      await setActiveAsrProvider('companion-paraformer-large', prefs.activeAsrProvider);
-      await updatePrefs(current => ({ ...current, activeAsrProvider: 'companion-paraformer-large' }));
+      await setActiveAsrProvider(model, prefs.activeAsrProvider);
+      await updatePrefs(current => ({ ...current, activeAsrProvider: model }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setCompanionEnabling(false);
+      setCompanionEnabling(null);
     }
   };
 
@@ -359,19 +361,26 @@ export function LocalAsr() {
           <div role="alert" style={{ fontSize: 13, color: 'var(--ol-err)', lineHeight: 1.5 }}>{error}</div>
         </Card>
       )}
-      {IS_WINDOWS && (
-      <Card style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-          <strong>{t('settings.providers.presets.asrCompanionParaformer')}</strong>
-          {prefs?.activeAsrProvider === 'companion-paraformer-large'
-            ? <Pill tone="blue" size="sm">{t('localAsr.activeBadge')}</Pill>
-            : <Btn size="sm" variant="blue" disabled={!prefs || companionEnabling}
-                onClick={() => void handleEnableCompanion()}>
-                {t(companionEnabling ? 'localAsr.companionEnabling' : 'localAsr.companionEnable')}
-              </Btn>}
-        </div>
-      </Card>
-      )}
+      {IS_WINDOWS && WINDOWS_LOCAL_ASR_MODELS.map(model => (
+        <Card key={model.id} style={{ marginBottom: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <strong>{t('settings.providers.presets.' + model.labelKey)}</strong>
+              <div style={{ fontSize: 12, color: 'var(--ol-ink-3)', marginTop: 4 }}>
+                {t('localAsr.' + model.descriptionKey)}
+              </div>
+            </div>
+            {prefs?.activeAsrProvider === model.id
+              ? <Pill tone="blue" size="sm">{t('localAsr.activeBadge')}</Pill>
+              : <Btn size="sm" variant="blue" disabled={!prefs || companionEnabling !== null}
+                  aria-label={t('settings.providers.presets.' + model.labelKey)}
+                  onClick={() => void handleEnableCompanion(model.id)}>
+                  {t(companionEnabling === model.id ? 'localAsr.companionEnabling' : 'localAsr.companionEnable')}
+                </Btn>}
+          </div>
+        </Card>
+      ))}
+
       {IS_MAC && (<div>
       {IS_MAC && !engineAvailable && (
         <Card style={{ marginBottom: 16, background: 'rgba(255, 235, 200, 0.4)' }}>

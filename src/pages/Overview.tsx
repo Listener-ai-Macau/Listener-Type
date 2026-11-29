@@ -29,6 +29,7 @@ import { Btn, Card, PageHeader, Pill } from './_atoms';
 import { EmbeddedBleStatusPanel } from '../components/EmbeddedBleStatusPanel';
 import { DeviceLayoutsDialog } from '../components/DeviceLayoutsDialog';
 import { writingDeviceKeyProfile } from '../lib/deviceKeyLayouts';
+import { isWindowsLocalAsrModel } from './settings/shared';
 import { hardwarePhoto } from '../components/DeviceLayoutMap';
 import './Overview.css';
 
@@ -53,6 +54,7 @@ const ASR_NAME_KEY_BY_ID: Record<string, string> = {
   groq: 'asrGroq',
   whisper: 'asrWhisper',
   'companion-paraformer-large': 'asrCompanionParaformer',
+  'companion-sensevoice': 'asrCompanionSenseVoice',
   'local-qwen3': 'asrLocalQwen3',
 };
 
@@ -383,7 +385,7 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenPr
         <ProviderCard
           kind={t('overview.asrKind')}
           name={asrProviderName}
-          subname={asrProviderId}
+          subname={isWindowsLocalAsrModel(asrProviderId) ? undefined : asrProviderId}
           status={credsError ? 'error' : !credsLoaded ? 'loading' : creds.asrConfigured ? 'configured' : 'notConfigured'}
           onOpenSettings={onOpenProvidersSettings}
         />
@@ -441,7 +443,7 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenPr
 interface ProviderCardProps {
   kind: string;
   name: string;
-  subname: string;
+  subname?: string;
   status: 'loading' | 'configured' | 'notConfigured' | 'error';
   onOpenSettings?: () => void;
 }
@@ -481,9 +483,11 @@ function ProviderCard({ kind, name, subname, status, onOpenSettings }: ProviderC
           )}
         </div>
         <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ol-ink)' }}>{status === 'loading' ? '—' : status === 'error' ? t('overview.statusUnknown') : name}</div>
-        <div style={{ fontSize: 11.5, color: status === 'error' ? 'var(--ol-red, #ef4444)' : 'var(--ol-ink-3)', marginTop: 1, fontFamily: status === 'error' ? undefined : 'var(--ol-font-mono)' }}>
-          {status === 'loading' ? '\u00a0' : status === 'error' ? t('overview.credentialsLoadError') : subname}
-        </div>
+        {(subname || status === 'loading' || status === 'error') && (
+          <div style={{ fontSize: 11.5, color: status === 'error' ? 'var(--ol-red, #ef4444)' : 'var(--ol-ink-3)', marginTop: 1, fontFamily: status === 'error' ? undefined : 'var(--ol-font-mono)' }}>
+            {status === 'loading' ? '\u00a0' : status === 'error' ? t('overview.credentialsLoadError') : subname}
+          </div>
+        )}
       </div>
     </Card>
   );

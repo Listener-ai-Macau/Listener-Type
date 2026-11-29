@@ -318,6 +318,36 @@ mod wake_verification_source_tests;
 #[derive(Clone, Copy, Debug)]
 struct CompleteLocalWakeIntent {
     range: crate::observability::CandidateRange,
+    activation_text: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
+}
+
+impl CompleteLocalWakeIntent {
+    fn text_for_retained_audio(
+        self,
+        retained: crate::observability::CandidateRange,
+    ) -> Option<crate::transcript_boundary::LocalActivationTextEvidence> {
+        // The verifier's first content must still be the decoder's first
+        // content; an interior focus window cannot locate a leading command.
+        if self.range.start != retained.start
+            || self.range.end <= self.range.start
+            || self.range.end > retained.end
+        {
+            return None;
+        }
+        self.activation_text
+    }
+
+    fn wake_replay_source(
+        self, retained_pcm: &[u8],
+    ) -> Option<crate::transcript_boundary::LocalWakeReplaySource> {
+        // text_for_retained_audio has established the common origin. Replay
+        // the whole confirming snapshot at that origin, never an estimated cut.
+        let bytes = usize::try_from(self.range.end.checked_sub(self.range.start)?).ok()?;
+        if bytes == 0 || bytes % 2 != 0 || bytes > 96_000 {
+            return None;
+        }
+        retained_pcm.get(..bytes).map(crate::transcript_boundary::LocalWakeReplaySource::from_pcm)
+    }
 }
 
 fn qualify_candidate_wake_intent(
@@ -351,7 +381,7 @@ fn retain_local_intent_proof(
         Some(relation),
     ) == denzic_voice_activation_v1_core::PhraseSignal::LocalTranscript {
         if let Some(range) = range.filter(|range| range.end > range.start) {
-            return Some(CompleteLocalWakeIntent { range });
+            return Some(CompleteLocalWakeIntent { range, activation_text: None });
         }
     }
     previous
@@ -360,9 +390,14 @@ fn retain_local_intent_proof(
 #[cfg(target_os = "windows")]
 impl BufferedSpeakerCandidate {
     fn retain_complete_local_wake_intent(&mut self, result: &LocalWakeConfirmation) {
-        self.complete_local_wake_intent = retain_local_intent_proof(
-            self.complete_local_wake_intent, result.matched, result.phrase_relation,
+        if let Some(proof) = retain_local_intent_proof(
+            None, result.matched, result.phrase_relation,
             self.owner_local_phrase_source_range,
-        );
+        ) {
+            self.complete_local_wake_intent = Some(CompleteLocalWakeIntent {
+                activation_text: result.activation_text,
+                ..proof
+            });
+        }
     }
 }

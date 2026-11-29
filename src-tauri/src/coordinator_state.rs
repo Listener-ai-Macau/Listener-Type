@@ -35,6 +35,7 @@ pub(crate) struct SessionState {
     /// Selected at session birth, before any preview or editor consumer starts.
     pub(crate) voice_action: crate::voice_command::VoiceAction,
     pub(crate) phase: SessionPhase,
+    pub(crate) computer_microphone: bool,
     pub(crate) started_at: Instant,
     /// Starting 阶段（ASR 握手中）按下 stop 边沿（toggle 第二次按 / hold 松开）→
     /// 等握手完成 phase=Listening 后立刻 end_session，不丢边沿。issue #51。
@@ -64,6 +65,7 @@ impl Default for SessionState {
         Self {
             voice_action: crate::voice_command::VoiceAction::Dictation,
             phase: SessionPhase::Idle,
+            computer_microphone: false,
             started_at: Instant::now(),
             pending_stop: false,
             cancelled: false,
@@ -272,6 +274,7 @@ pub(crate) fn apply_dictation_event(
                 };
             }
             state.phase = SessionPhase::Starting;
+            state.computer_microphone = false;
             state.voice_action = voice_action;
             state.started_at = Instant::now();
             state.pending_stop = false;

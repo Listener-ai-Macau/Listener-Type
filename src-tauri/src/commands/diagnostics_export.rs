@@ -75,6 +75,7 @@ struct DiagnosticPackage {
     credentials: DiagnosticCredentials,
     recent_errors: Vec<String>,
     timeline: Vec<String>,
+    recent_capture_faults: Vec<String>,
     recent_sessions: Vec<DiagnosticRecentSession>,
     privacy: DiagnosticPrivacy,
 }
@@ -771,6 +772,7 @@ fn build_diagnostic_package_with_ble_snapshot(
         },
         recent_errors,
         timeline,
+        recent_capture_faults: read_recent_capture_faults(&crate::log_dir_path()),
         recent_sessions,
         privacy: DiagnosticPrivacy {
             excludes_audio_contents: true,
@@ -879,6 +881,59 @@ fn diagnostic_timeline(lines: &[String], max_lines: usize) -> Vec<String> {
     selected
 }
 
+fn read_recent_capture_faults(log_dir: &std::path::Path) -> Vec<String> {
+    use std::{collections::VecDeque, io::{BufRead, BufReader}};
+
+    const LIMIT: usize = 32;
+    let mut recent = VecDeque::with_capacity(LIMIT);
+    for file in ["listener-type.log.1", "listener-type.log"] {
+        let Ok(file) = std::fs::File::open(log_dir.join(file)) else {
+            continue;
+        };
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let Some(line) = sanitize_capture_fault(&line) else {
+                continue;
+            };
+            if recent.len() == LIMIT {
+                recent.pop_front();
+            }
+            recent.push_back(line);
+        }
+    }
+    recent.into()
+}
+
+fn sanitize_capture_fault(line: &str) -> Option<String> {
+    let (stamp, message) = line.split_once(' ')?;
+    chrono::DateTime::parse_from_rfc3339(stamp).ok()?;
+    let relevant = (message.contains("[local-dictation]")
+        && (message.contains("first phrase held") || message.contains("phrase admission deferred")))
+        || (message.contains("[embedded-ble]")
+            && ["heartbeat fault", "heartbeat recheck", "Type heartbeat write timed out", "through current-segment PCM",
+                "current audio after heartbeat fault", "current audio recovered",
+                "notify ready recovery decision"]
+                .iter().any(|marker| message.contains(marker)));
+    if relevant {
+        sanitize_diagnostic_log_line(line)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn diagnostic_capture_faults_keep_metadata_and_exclude_possible_transcript() {
+    let start = "2026-11-28T23:50:08Z [INFO]";
+    let wake = format!("{start} [local-dictation] first phrase held detail=wake_boundary_unmapped recognized_chars=25");
+    let heartbeat = format!("{start} [embedded-ble] capture #1: heartbeat fault app_session_id=1 last_current_pcm_ms=Some(7)");
+    let unrelated = format!("{start} [embedded-ble] capture #1: periodic Type heartbeat sent");
+    assert_eq!(sanitize_capture_fault(&wake).as_deref(), Some(wake.as_str()));
+    assert_eq!(sanitize_capture_fault(&heartbeat).as_deref(), Some(heartbeat.as_str()));
+    assert!(sanitize_capture_fault(&format!("{wake} raw_transcript=private")).is_none());
+    assert!(sanitize_capture_fault(&unrelated).is_none());
+    assert!(sanitize_capture_fault("[local-dictation] first phrase held").is_none());
+}
+
 fn diagnostic_recent_errors(lines: &[String], max_lines: usize) -> Vec<String> {
     let mut selected: Vec<String> = lines
         .iter()
@@ -901,6 +956,7 @@ fn is_diagnostic_timeline_line(line: &str) -> bool {
         "[companion-paraformer]",
         "[local-asr-migration]",
         "[local-asr]",
+        "[local-dictation]",
         "[windows-ime]",
         "[capsule]",
         "[qa]",

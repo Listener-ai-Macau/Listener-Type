@@ -57,6 +57,7 @@
     "check:dark-mode": "node scripts/check-dark-mode.mjs",
     "verify": "node scripts/verify-frontend.mjs",
     "release:check": "node scripts/release-check.mjs",
+    "release:offline": "python -B scripts/run-offline-regression.py",
     "regression:trace": "python scripts/regression-history.py trace",
     "check:regression-history": "python scripts/regression-history.test.py"
   },

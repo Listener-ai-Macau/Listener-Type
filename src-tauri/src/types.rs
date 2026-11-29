@@ -1237,6 +1237,7 @@ impl Default for DeviceKnobRotationAction {
 pub struct UserPreferences {
     pub hotkey: HotkeyBinding,
     pub dictation_hotkey: ShortcutBinding,
+    pub dictation_mouse_button: Option<u8>,
     pub default_mode: PolishMode,
     pub enabled_modes: Vec<PolishMode>,
     #[serde(default = "default_active_style_pack_id")]
@@ -1552,8 +1553,8 @@ fn deserialize_optional_translation_engine<'de, D: serde::Deserializer<'de>>(des
 }
 
 fn default_active_asr_provider() -> String {
-    if crate::asr::local::companion_paraformer::bundled_available() {
-        crate::asr::local::companion_paraformer::PROVIDER_ID.into()
+    if let Some(provider) = crate::asr::local::companion_models::default_companion_provider() {
+        provider.into()
     } else {
         "volcengine".into()
     }
@@ -1568,6 +1569,7 @@ fn default_voice_wake_phrase() -> String {
 struct UserPreferencesWire {
     hotkey: HotkeyBinding,
     dictation_hotkey: Option<ShortcutBinding>,
+    dictation_mouse_button: Option<u8>,
     default_mode: PolishMode,
     enabled_modes: Vec<PolishMode>,
     #[serde(default)]
@@ -1718,6 +1720,7 @@ impl Default for UserPreferencesWire {
         Self {
             hotkey: prefs.hotkey,
             dictation_hotkey: None,
+            dictation_mouse_button: None,
             default_mode: prefs.default_mode,
             enabled_modes: prefs.enabled_modes,
             active_style_pack_id: Some(prefs.active_style_pack_id),
@@ -1910,6 +1913,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
         Ok(Self {
             hotkey,
             dictation_hotkey,
+            dictation_mouse_button: wire.dictation_mouse_button.filter(|button| matches!(*button, 4 | 5)),
             default_mode: wire.default_mode,
             enabled_modes: wire.enabled_modes,
             active_style_pack_id: wire
@@ -1927,7 +1931,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             microphone_wake_enabled: wire.microphone_wake_enabled,
             dictation_input_source,
             dictation_input_source_user_overridden: wire.dictation_input_source_user_overridden.unwrap_or(false),
-            active_asr_provider: crate::asr::local::companion_paraformer::canonical_provider(
+            active_asr_provider: crate::asr::local::companion_models::canonical_provider(
                 &wire.active_asr_provider,
             )
             .to_owned(),
@@ -2368,6 +2372,7 @@ impl Default for UserPreferences {
                 ..HotkeyBinding::default()
             },
             dictation_hotkey: ShortcutBinding::unconfigured(),
+            dictation_mouse_button: None,
             default_mode: PolishMode::Raw,
             enabled_modes: vec![
                 PolishMode::Raw,
@@ -2383,7 +2388,7 @@ impl Default for UserPreferences {
             mute_during_recording: false,
             microphone_device_name: String::new(),
             microphone_wake_enabled: false,
-            dictation_input_source: if crate::asr::local::companion_paraformer::bundled_available() {
+            dictation_input_source: if crate::asr::local::companion_models::bundled_available() {
                 DictationInputSource::Microphone
             } else {
                 DictationInputSource::EmbeddedBle

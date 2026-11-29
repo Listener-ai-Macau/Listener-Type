@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cancelLocalTranslationPreparation, getLocalTranslationStatus, prepareLocalTranslation } from '../lib/ipc';
 import type { LocalTranslationStatus } from '../lib/ipc';
-import { localTargetCode, localTranslationErrorKey, localTranslationKey } from '../lib/localTranslation';
+import { localTargetCode, localTranslationErrorKey, localTranslationKey, localTranslationSources, translationLanguageLabel } from '../lib/localTranslation';
 import type { LocalTranslationReadiness, LocalTranslationQuality } from '../lib/localTranslation';
 import { Btn } from '../pages/_atoms';
 
@@ -20,7 +20,7 @@ export function LocalTranslationSetup({ source, target, onSourceChange, quality 
   showNotice?: boolean;
   sourceHint?: ReactNode;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [status, setStatus] = useState<LocalTranslationStatus | null>(null);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState('');
@@ -53,6 +53,7 @@ export function LocalTranslationSetup({ source, target, onSourceChange, quality 
     return () => window.clearInterval(timer);
   }, [busy, refresh]);
   const targetCode = localTargetCode(target);
+  const sources = localTranslationSources(status?.pairs ?? []);
   const pair = status?.pairs.find(item => item.source === source && item.target === targetCode);
   const ready = !!status?.supported && !!pair?.ready && !busy;
   const key = localTranslationKey(source, target, quality);
@@ -94,7 +95,12 @@ export function LocalTranslationSetup({ source, target, onSourceChange, quality 
       <select aria-label={t('offlineTranslation.source')} value={source} disabled={disabled || busy}
         onChange={event => { setFailure(''); onSourceChange(event.target.value); }}>
         <option value="">{t('offlineTranslation.chooseSource')}</option>
-        <option value="zh">中文</option><option value="en">English</option>
+        {source && !sources.includes(source) && (
+          <option value={source} disabled>{translationLanguageLabel(source, i18n.language)}</option>
+        )}
+        {sources.map(code => (
+          <option key={code} value={code}>{translationLanguageLabel(code, i18n.language)}</option>
+        ))}
       </select>
     </label>
     {sourceHint}

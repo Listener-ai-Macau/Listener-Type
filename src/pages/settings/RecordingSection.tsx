@@ -1044,6 +1044,24 @@ export function RecordingSection({ onSetupListener }: { onSetupListener?: () => 
           }}
         />
       </SettingRow>
+      {capability.adapter === 'windowsLowLevel' && (
+        <SettingRow label={t('settings.recording.mouseDictationLabel')} desc={t('settings.recording.mouseDictationDesc')}>
+          <SelectLite
+            value={String(prefs.dictationMouseButton ?? '')}
+            onChange={value => {
+              const button = value === '4' ? 4 : value === '5' ? 5 : null;
+              void savePrefs({ ...prefs, dictationMouseButton: button });
+            }}
+            options={[
+              { value: '', label: t('settings.recording.mouseDictationOff') },
+              { value: '4', label: 'Mouse 4' },
+              { value: '5', label: 'Mouse 5' },
+            ]}
+            ariaLabel={t('settings.recording.mouseDictationLabel')}
+            style={{ ...inputStyle, maxWidth: 220 }}
+          />
+        </SettingRow>
+      )}
       <SettingRow label={t('settings.recording.inputSourceLabel')} desc={t('settings.recording.inputSourceDesc')}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%', maxWidth: 430 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignSelf: 'stretch', gap: 2, padding: 2, borderRadius: 8, background: 'var(--ol-control-track)' }}>

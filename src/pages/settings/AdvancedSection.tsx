@@ -1,3 +1,4 @@
+import { isWindowsLocalAsrModel, WINDOWS_LOCAL_ASR_MODELS } from './shared';
 // 高级设置：录音输出设置入口 / 本地 ASR 模型启用与禁用。
 // 拆出自 Settings.tsx，逻辑零改动；i18n key 全部保持 `settings.advanced.*`。
 
@@ -26,7 +27,7 @@ export function AdvancedSection({ onOpenRecording }: { onOpenRecording?: () => v
 
   const activeAsrProvider = (prefs?.activeAsrProvider ?? 'volcengine') as AsrPresetId;
   const isOnLocalQwen3 = activeAsrProvider === 'local-qwen3';
-  const isOnCompanion = activeAsrProvider === 'companion-paraformer-large';
+  const isOnCompanion = isWindowsLocalAsrModel(activeAsrProvider);
   const isOnAnyLocal = isOnLocalQwen3 || isOnCompanion;
 
   const requestEnable = (target: AsrPresetId) => {
@@ -38,7 +39,7 @@ export function AdvancedSection({ onOpenRecording }: { onOpenRecording?: () => v
     setSwitchError(null);
     const seq = ++switchSeqRef.current;
     try {
-      await setActiveAsrProvider(target);
+      await setActiveAsrProvider(target, prefs?.activeAsrProvider);
       if (seq !== switchSeqRef.current) return;
       if (prefs) {
         await updatePrefs(current => ({ ...current, activeAsrProvider: target }));
@@ -55,8 +56,7 @@ export function AdvancedSection({ onOpenRecording }: { onOpenRecording?: () => v
 
   const pendingNameKey =
     pendingTarget === 'local-qwen3' ? 'asrLocalQwen3'
-    : pendingTarget === 'companion-paraformer-large' ? 'asrCompanionParaformer'
-    : null;
+    : WINDOWS_LOCAL_ASR_MODELS.find(model => model.id === pendingTarget)?.labelKey;
 
   return (
     <>
@@ -165,23 +165,24 @@ export function AdvancedSection({ onOpenRecording }: { onOpenRecording?: () => v
               </div>
             </SettingRow>}
 
-            {/* Paraformer 行 —— 仅 Windows 露出（macOS 不展示 Windows 端模型内容）。 */}
-            {isWin && (
+            {isWin && WINDOWS_LOCAL_ASR_MODELS.map(model => (
               <SettingRow
-                label={t('settings.providers.presets.asrCompanionParaformer')}
-                desc={t('settings.advanced.localAsrWarningShort')}>
+                key={model.id}
+                label={t('settings.providers.presets.' + model.labelKey)}
+                desc={t('localAsr.' + model.descriptionKey)}>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
                   <Toggle
-                    on={isOnCompanion}
+                    on={activeAsrProvider === model.id}
                     disabled={busy || pendingTarget !== null}
                     onToggle={!busy && pendingTarget === null ? (next) => {
-                      if (next) requestEnable('companion-paraformer-large');
+                      if (next) requestEnable(model.id);
                       else void performSwitch('volcengine');
                     } : undefined}
                   />
                 </div>
               </SettingRow>
-            )}
+            ))}
+
           </>
         )}
 

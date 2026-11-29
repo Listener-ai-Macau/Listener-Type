@@ -44,6 +44,10 @@ const imeTextService = readFileSync(imeTextServicePath, "utf8");
 const packageJsonText = readFileSync(packageJsonPath, "utf8");
 const persistence = readFileSync(persistencePath, "utf8");
 const tauriConfig = JSON.parse(readFileSync(tauriConfigPath, "utf8"));
+const localModelManifest = JSON.parse(
+  readFileSync(join(appRoot, "src-tauri", "resources", "models", "companion-model-assets.json"), "utf8"),
+);
+
 const viteConfig = readFileSync(viteConfigPath, "utf8");
 const distIndex = readFileSync(distIndexPath, "utf8");
 const nsisHook = readFileSync(nsisHookPath, "utf8");
@@ -189,7 +193,18 @@ assert.doesNotMatch(script, /preferences\.json/i, "MSI packaging and install val
 assert.doesNotMatch(script, /APPDATA[\s\S]{0,240}Remove-Item|Remove-Item[\s\S]{0,240}APPDATA/i, "MSI packaging and install validation must not delete or clean the user AppData settings directory");
 assert.doesNotMatch(ciWorkflow, /windows-ime-install-smoke\.ps1/, "release CI does not run the interactive TSF install smoke");
 assert.match(ciWorkflow, /node scripts\/windows-package-msvc\.test\.mjs/, "release CI should run the static packaging guard");
-assert.match(script, /if \(\$ReleaseBuildNumber -gt 0 -and !\$ExportOnly\) \{\s+throw "A numbered Windows release requires -CompanionModelDirectory/, "a numbered MSI must include the local model");
+assert.match(script, /if \(\$ReleaseBuildNumber -gt 0 -and !\$ExportOnly -and\s*\(\[string\]::IsNullOrWhiteSpace\(\$CompanionModelDirectory\) -or \[string\]::IsNullOrWhiteSpace\(\$SenseVoiceModelDirectory\)\)\) \{\s+throw /, "a numbered MSI must include both local models");
+
+assert.match(script, /resources\/models\/companion-model-assets\.json/, "MSI staging should use the runtime's model asset manifest");
+assert.deepEqual(Object.keys(localModelManifest).sort(), ["companion-paraformer-large", "companion-sensevoice"]);
+for (const model of Object.values(localModelManifest)) {
+  assert.deepEqual(Object.keys(model.files).sort(), ["model.int8.onnx", "tokens.txt"]);
+  for (const { sha256, bytes } of Object.values(model.files)) {
+    assert.match(sha256, /^[0-9A-F]{64}$/);
+    assert.ok(Number.isSafeInteger(bytes) && bytes > 0, "model file size must be pinned");
+    assert.ok(!script.includes(sha256), "packaging should not repeat a model fingerprint");
+  }
+}
 
 assert.match(imeBuild, /\[string\]\$OutputDirectory/, "standalone IME build should support a package-specific output directory");
 assert.match(imeBuild, /\[string\]\$IntermediateDirectory/, "standalone IME build should support a package-specific intermediate directory");

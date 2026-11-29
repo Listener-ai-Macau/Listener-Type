@@ -1,23 +1,31 @@
+use crate::asr::local::companion_models::CompanionPreview;
+use crate::asr::local::companion_provider::{FinalSpeechCoverage, LocalPhrasePrefix};
 use crate::asr::volcengine::{LocalSpeechActivityState, LocalSpeechEvidence};
 
 const LOCAL_PREVIEW_FIRST_AUDIO_MS: u64 = 1_120;
 const LOCAL_PREVIEW_STEP_MS: u64 = 720;
-const LOCAL_PREVIEW_PREFIX_MS: u64 = 16_000;
-const LOCAL_PREVIEW_WINDOW_MS: usize = 6_000;
 const LOCAL_PREVIEW_TAIL_MS: u64 = 250;
 const LOCAL_PHRASE_QUIET_MS: u64 = 720;
 const LOCAL_PHRASE_TAIL_MS: u64 = 200;
 const LOCAL_PHRASE_MIN_NEW_AUDIO_MS: u64 = 500;
 const LOCAL_PHRASE_RETRY_DELAY: Duration = Duration::from_millis(240);
+const LOCAL_PHRASE_MAX_RETRY_DELAY: Duration = Duration::from_millis(960);
+const LOCAL_EMBEDDED_QUIET_STOP_REASON: &str = "companion_local_quiet";
 
-struct LocalMicrophoneConsumer {
+pub(super) struct LocalDictationCapture {
     asr: Arc<CompanionDictationAsr>,
-    capture: Mutex<(LocalSpeechActivity, u64)>,
+    audio: Mutex<LocalDictationAudio>,
     evidence: Arc<Mutex<LocalSpeechEvidence>>,
 }
 
-impl LocalMicrophoneConsumer {
-    fn new(asr: Arc<CompanionDictationAsr>) -> Self {
+struct LocalDictationAudio {
+    activity: LocalSpeechActivity,
+    captured_samples: u64,
+    sealed: bool,
+}
+
+impl LocalDictationCapture {
+    pub(super) fn new(asr: Arc<CompanionDictationAsr>) -> Self {
         let evidence = Arc::new(Mutex::new(LocalSpeechEvidence::default()));
         let activity = LocalSpeechActivity::with_native_endpoint_quality_timeline(
             Arc::clone(&evidence),
@@ -27,23 +35,46 @@ impl LocalMicrophoneConsumer {
         );
         Self {
             asr,
-            capture: Mutex::new((activity, 0)),
+            audio: Mutex::new(LocalDictationAudio {
+                activity,
+                captured_samples: 0,
+                sealed: false,
+            }),
             evidence,
         }
     }
+
+    fn seal_audio(&self) -> Option<tokio::sync::oneshot::Receiver<FinalSpeechCoverage>> {
+        let mut audio = self.audio.lock();
+        audio.sealed = true;
+        let captured = audio.captured_samples;
+        audio.activity.seal(captured)
+    }
+
+    async fn transcribe(&self, timeout: Duration) -> anyhow::Result<crate::asr::RawTranscript> {
+        self.asr.transcribe(self.seal_audio(), timeout).await
+    }
+
+    pub(super) fn cancel(&self) {
+        self.audio.lock().sealed = true;
+        self.asr.cancel();
+    }
 }
 
-impl crate::recorder::AudioConsumer for LocalMicrophoneConsumer {
+impl crate::recorder::AudioConsumer for LocalDictationCapture {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         if pcm.is_empty() || pcm.len() % 2 != 0 {
             return;
         }
-        let mut capture = self.capture.lock();
-        let start = capture.1;
+        let mut audio = self.audio.lock();
+        if audio.sealed {
+            return;
+        }
+        let start = audio.captured_samples;
         let end = start + (pcm.len() / 2) as u64;
         self.asr.consume_pcm_chunk(pcm);
-        capture.0.submit(start, end, pcm);
-        capture.1 = end;
+        audio.activity.submit(start, end, pcm);
+        audio.captured_samples = end;
     }
 }
 
@@ -61,7 +92,54 @@ fn local_preview_end_ms(evidence: LocalSpeechEvidence, previous_end: u64) -> Opt
         .then_some(end)
 }
 
-fn local_microphone_is_active(inner: &Arc<Inner>, owner: SessionId) -> bool {
+fn finish_local_preview_attempt(
+    result: Result<CompanionPreview, String>,
+    end_ms: u64,
+    previous_end: &mut u64,
+) -> Result<Option<String>, String> {
+    // Keep the window eligible if the warm recognizer was unavailable.
+    let text = match result {
+        Ok(CompanionPreview::Deferred) => return Ok(None),
+        Ok(CompanionPreview::Decoded(text)) => Ok(Some(text)),
+        Err(error) => Err(error),
+    };
+    *previous_end = end_ms;
+    text
+}
+
+fn advance_local_preview_checkpoint(
+    preview: &mut LocalPhrasePrefix,
+    committed: &LocalPhrasePrefix,
+    analyzed_end_ms: u64,
+) {
+    // The editor and decoder already accepted this prefix. Keep its text and
+    // decode only the fresh PCM after its boundary, without waiting for a
+    // paste or replacing an even newer sealed preview.
+    if committed.end_ms > preview.end_ms && committed.end_ms <= analyzed_end_ms {
+        preview.clone_from(committed);
+    }
+}
+
+fn local_preview_pcm(
+    asr: &CompanionDictationAsr,
+    start_ms: u64,
+    analyzed_end_ms: u64,
+) -> (u64, Vec<u8>, bool) {
+    use crate::asr::local::companion_models::{segment_end, MAX_CHUNK_PCM_BYTES};
+
+    const BYTES_PER_MS: usize = 32;
+    let span = analyzed_end_ms.saturating_sub(start_ms) as usize;
+    let window = span.min(MAX_CHUNK_PCM_BYTES / BYTES_PER_MS + 1);
+    let mut pcm = asr.preview_pcm(start_ms + window as u64, window);
+    let split = pcm.len() > MAX_CHUNK_PCM_BYTES;
+    if split {
+        let stride = segment_end(&pcm) / BYTES_PER_MS;
+        pcm.truncate(stride * BYTES_PER_MS);
+    }
+    (start_ms + (pcm.len() / BYTES_PER_MS) as u64, pcm, split)
+}
+
+fn local_dictation_is_active(inner: &Arc<Inner>, owner: SessionId) -> bool {
     let state = inner.state.lock();
     state.session_id == owner
         && !state.cancelled
@@ -71,7 +149,7 @@ fn local_microphone_is_active(inner: &Arc<Inner>, owner: SessionId) -> bool {
         )
 }
 
-fn local_microphone_stop_due(
+fn local_dictation_stop_due(
     observation: &LocalVadStopObservation,
     captured_ms: u64,
     now: Instant,
@@ -91,6 +169,47 @@ fn local_microphone_stop_due(
     })
 }
 
+fn claim_local_quiet_stop<T>(
+    capture: &LocalDictationCapture,
+    observation: &mut LocalVadStopObservation,
+    claim: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    // Keep the PCM frontier and latest evidence stable until this session owns STOP.
+    let audio = capture.audio.lock();
+    let evidence = capture.evidence.lock();
+    let now = Instant::now();
+    observation.observe(*evidence, now);
+    let no_speech = evidence.activity_epoch == 0 && evidence.last_detected_speech_end_ms.is_none();
+    let tail_analyzed = audio.captured_samples.saturating_sub(evidence.analyzed_through_samples)
+        <= 2 * crate::speech_vad_windows::VAD_WINDOW_SAMPLES as u64;
+    if audio.sealed || !local_dictation_stop_due(observation, audio.captured_samples / 16, now)
+        || (no_speech && !tail_analyzed)
+    {
+        return None;
+    }
+    claim()
+}
+
+async fn request_local_embedded_quiet_stop(
+    inner: &Arc<Inner>,
+    owner: SessionId,
+    capture: &LocalDictationCapture,
+    observation: &mut LocalVadStopObservation,
+) -> Result<bool, String> {
+    request_embedded_ble_recording_stop_from_host_with_claim(
+        inner,
+        owner,
+        LOCAL_EMBEDDED_QUIET_STOP_REASON,
+        || {
+            claim_local_quiet_stop(capture, observation, || {
+                commit_recording_stop(inner, owner, LOCAL_EMBEDDED_QUIET_STOP_REASON).then_some(())
+            })
+            .is_some()
+        },
+    )
+    .await
+}
+
 fn local_phrase_boundary(evidence: LocalSpeechEvidence, delivered_end: u64) -> Option<u64> {
     if evidence.state != LocalSpeechActivityState::NonSpeech {
         return None;
@@ -103,98 +222,331 @@ fn local_phrase_boundary(evidence: LocalSpeechEvidence, delivered_end: u64) -> O
     (cut.saturating_sub(delivered_end) >= LOCAL_PHRASE_MIN_NEW_AUDIO_MS).then_some(cut)
 }
 
+#[cfg(target_os = "windows")]
+fn local_editor_target_is_listening(inner: &Arc<Inner>, session_id: SessionId) -> bool {
+    let focus = {
+        let state = inner.state.lock();
+        if !crate::coordinator_state::editor_delivery_allowed(&state, session_id)
+            || state.phase != SessionPhase::Listening
+        {
+            return false;
+        }
+        state.focus_target
+    };
+    delivery_target_is_current(focus)
+        && focus == crate::insertion::explicit_external_target()
+        && inner.prefs.get().streaming_insert
+}
+
+struct LocalPhraseAttempt {
+    start: u64,
+    end: u64,
+    text: Option<Arc<str>>,
+    retry_delay: Duration,
+}
+
+#[derive(Default)]
+struct LocalPhraseDelivery {
+    considered_through: u64,
+    pending: Option<(Instant, LocalPhraseAttempt)>,
+}
+
+impl LocalPhraseDelivery {
+    fn next(&mut self, start: u64, end: Option<u64>, now: Instant) -> Option<LocalPhraseAttempt> {
+        // An unresolved onset says nothing about the previous completed
+        // pause. Keep its work until the detector certifies a boundary again.
+        let end = end?;
+        if let Some((retry_at, phrase)) = self.pending.take() {
+            if phrase.start == start && end <= phrase.end {
+                if end == phrase.end && now >= retry_at {
+                    return Some(phrase);
+                }
+                self.pending = Some((retry_at, phrase));
+                return None;
+            }
+        }
+        if end <= self.considered_through {
+            return None;
+        }
+        self.considered_through = end;
+        Some(LocalPhraseAttempt { start, end, text: None, retry_delay: LOCAL_PHRASE_RETRY_DELAY })
+    }
+
+    fn defer(&mut self, mut phrase: LocalPhraseAttempt, now: Instant) {
+        let retry_at = now + phrase.retry_delay;
+        phrase.retry_delay = (phrase.retry_delay * 2).min(LOCAL_PHRASE_MAX_RETRY_DELAY);
+        self.pending = Some((retry_at, phrase));
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocalPhraseDispatch {
+    Finished,
+    RetryBeforeDispatch,
+}
+
+fn deferred_local_phrase_dispatch(
+    status: InsertStatus,
+    range: crate::insertion::SessionRangePermission,
+) -> LocalPhraseDispatch {
+    // Once the clipboard worker may have sent input or revoked ownership,
+    // repeating the phrase is unsafe. DeferredNoTarget is a pre-dispatch result.
+    if status == InsertStatus::DeferredNoTarget
+        && range != crate::insertion::SessionRangePermission::Revoked
+    {
+        LocalPhraseDispatch::RetryBeforeDispatch
+    } else {
+        LocalPhraseDispatch::Finished
+    }
+}
+
 fn spawn_companion_phrase_delivery(
-    inner: Arc<Inner>, owner: SessionId, capture: Arc<LocalMicrophoneConsumer>,
+    inner: Arc<Inner>, owner: SessionId, capture: Arc<LocalDictationCapture>, source: DictationInputSource,
 ) {
     async_runtime::spawn(async move {
-        let mut attempted_cut = 0;
-        while local_microphone_is_active(&inner, owner) {
+        let mut delivery = LocalPhraseDelivery::default();
+        while local_dictation_is_active(&inner, owner) {
             tokio::time::sleep(Duration::from_millis(80)).await;
             if !local_editor_target_is_listening(&inner, owner) {
                 continue;
             }
             let delivered_end = capture.asr.local_phrase_prefix.lock().await.end_ms;
             let evidence = *capture.evidence.lock();
-            let Some(cut) = local_phrase_boundary(evidence, delivered_end) else {
+            let boundary = local_phrase_boundary(evidence, delivered_end);
+            let Some(mut phrase) = delivery.next(delivered_end, boundary, Instant::now()) else {
                 continue;
             };
-            if cut <= attempted_cut {
-                continue;
-            }
-            attempted_cut = cut;
-            let span = (cut - delivered_end) as usize;
-            if span > crate::asr::local::companion_paraformer::MAX_LIVE_PHRASE_PCM_BYTES / 32 {
-                continue;
-            }
-            let pcm = capture.asr.preview_pcm(cut, span);
-            if pcm.len() != span * 32 {
-                continue;
-            }
-            let Ok(phrase) = crate::asr::local::companion_paraformer::transcribe(
-                pcm.into(),
-                local_dictation_transcribe_timeout(),
-            ).await else {
-                continue;
-            };
-            let phrase = crate::asr::local::punctuation::restore_chinese_punctuation(phrase, false).await;
-            let phrase: Arc<str> = phrase.into();
-            for attempt in 0..2 {
-                if attempt != 0 {
-                    tokio::time::sleep(LOCAL_PHRASE_RETRY_DELAY).await;
-                    let evidence = *capture.evidence.lock();
-                    if !local_editor_target_is_listening(&inner, owner)
-                        || local_phrase_boundary(evidence, delivered_end) != Some(cut)
-                    {
-                        break;
+            let (start, end) = (phrase.start, phrase.end);
+            let text = match phrase.text.as_ref() {
+                Some(text) => Arc::clone(text),
+                None => {
+                    let span = (end - start) as usize;
+                    if span > crate::asr::local::companion_models::MAX_LIVE_PHRASE_PCM_BYTES / 32 {
+                        continue;
                     }
+                    let pcm = capture.asr.preview_pcm(end, span);
+                    if pcm.len() != span * 32 {
+                        delivery.defer(phrase, Instant::now());
+                        continue;
+                    }
+                    let Ok(text) = crate::asr::local::companion_models::transcribe(
+                        capture.asr.model, pcm.into(), local_dictation_transcribe_timeout(),
+                    ).await else {
+                        if phrase.retry_delay == LOCAL_PHRASE_RETRY_DELAY {
+                            log::info!("[local-dictation] phrase decode deferred session_id={owner} audio_end_ms={end}");
+                        }
+                        delivery.defer(phrase, Instant::now());
+                        continue;
+                    };
+                    let text = crate::asr::local::punctuation::restore_chinese_punctuation(text, false).await;
+                    let text: Arc<str> = text.into();
+                    phrase.text = Some(Arc::clone(&text));
+                    text
                 }
-                let delivery = Arc::clone(&inner);
-                let asr = Arc::clone(&capture.asr);
-                let phrase = Arc::clone(&phrase);
-                let retry = tokio::task::spawn_blocking(move || {
-                    append_companion_phrase(&delivery, owner, &asr, delivered_end, cut, &phrase)
-                }).await.unwrap_or(false);
-                if !retry {
-                    break;
+            };
+            if source == DictationInputSource::EmbeddedBle && start == 0
+                && resolve_first_local_wake_revision(&inner, owner, &capture, &text).await
+                    == LocalWakeReplayProgress::Pending
+            {
+                if phrase.retry_delay == LOCAL_PHRASE_RETRY_DELAY {
+                    log::info!("[local-dictation] wake replay deferred session_id={owner} audio_end_ms={end}");
                 }
+                delivery.defer(phrase, Instant::now());
+                continue;
+            }
+            let coordinator = Arc::clone(&inner);
+            let segment_capture = Arc::clone(&capture);
+            let result = tokio::task::spawn_blocking(move || {
+                append_companion_phrase(&coordinator, owner, &segment_capture, start, end, &text, source)
+            }).await;
+            if matches!(result, Ok(LocalPhraseDispatch::RetryBeforeDispatch)) {
+                delivery.defer(phrase, Instant::now());
             }
         }
     });
 }
 
-fn append_companion_phrase(
-    inner: &Arc<Inner>, owner: SessionId, asr: &Arc<CompanionDictationAsr>,
-    start: u64, end: u64, phrase: &str,
+#[derive(Debug, PartialEq, Eq)]
+enum LocalWakeReplayProgress {
+    Pending,
+    Settled,
+}
+
+async fn resolve_first_local_wake_revision(
+    inner: &Arc<Inner>, owner: SessionId, capture: &LocalDictationCapture, first_phrase: &str,
+) -> LocalWakeReplayProgress {
+    use LocalWakeReplayProgress::{Pending, Settled};
+    let (proof, source, command) = {
+        let slot = inner.embedded_audio_automatic_wake_guard.lock();
+        let Some(guard) = slot.as_ref().filter(|guard| guard.session_id == owner
+            && !guard.stop_requested) else { return Settled };
+        if local_device_phrase_body(first_phrase, Some(guard)) != Err("verified_wake_revision_conflict") {
+            return Settled;
+        }
+        let Some(proof) = guard.local_activation_text.filter(|proof| proof.needs_wake_only_replay())
+        else { return Settled };
+        let Some(source) = guard.local_wake_replay else { return Settled };
+        (proof, source, guard.phrase.clone())
+    };
+    let Some(pcm) = capture.asr.initial_pcm(source.pcm_bytes) else { return Pending };
+    if !source.matches(&pcm) {
+        finish_local_wake_replay(inner, owner, proof, source, None);
+        log::info!("[local-dictation] wake replay rejected session_id={owner} reason=pcm_origin");
+        return Settled;
+    }
+    // Match the normal live preview's warm, nonblocking model lease. A busy
+    // model cannot consume the only copy of the verified source provenance.
+    let Ok(CompanionPreview::Decoded(replay)) = crate::asr::local::companion_models::preview(
+        capture.asr.model, pcm,
+    ).await else {
+        return Pending;
+    };
+    let upgraded = proof.with_replayed_prefix(&command, &replay);
+    if finish_local_wake_replay(inner, owner, proof, source, upgraded) {
+        if upgraded.is_some() {
+            log::info!("[local-dictation] wake spelling replay cached session_id={owner}");
+        } else {
+            log::info!("[local-dictation] wake replay provided no revised prefix session_id={owner}");
+        }
+    }
+    Settled
+}
+
+fn finish_local_wake_replay(
+    inner: &Arc<Inner>,
+    owner: SessionId,
+    proof: crate::transcript_boundary::LocalActivationTextEvidence,
+    source: crate::transcript_boundary::LocalWakeReplaySource,
+    upgraded: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
 ) -> bool {
+    // This describes the shared source prefix. The first decode may still
+    // contain only the command; a later phrase can use the same spelling.
+    let mut slot = inner.embedded_audio_automatic_wake_guard.lock();
+    let Some(guard) = slot.as_mut().filter(|guard| guard.session_id == owner
+        && !guard.stop_requested && guard.local_activation_text == Some(proof)
+        && guard.local_wake_replay == Some(source))
+    else { return false };
+    guard.local_wake_replay = None;
+    if let Some(upgraded) = upgraded {
+        guard.local_activation_text = Some(upgraded);
+    }
+    true
+}
+
+fn local_device_phrase_body(
+    text: &str, wake: Option<&AutomaticWakeGuard>,
+) -> Result<(), &'static str> {
+    let Some(guard) = wake.filter(|guard| !guard.phrase.trim().is_empty()) else {
+        return Ok(());
+    };
+    if let Some(body) = render_confirmed_local_activation(guard, text) {
+        return (!body.is_empty()).then_some(()).ok_or("no_body_after_verified_wake");
+    }
+    let phrase = &guard.phrase;
+    if guard.terminal_body_attached {
+        // The local decoder received only the released body and fresh PCM.
+        let body = strip_automatic_activation_prefix(text, phrase, true);
+        return automatic_wake_filtered_text_is_body(&body, text, Some(phrase))
+            .then_some(()).ok_or("no_body_in_continuation");
+    }
+    let content: Vec<_> = phrase
+        .chars()
+        .filter(|ch| !is_embedded_audio_partial_preview_decorative(*ch))
+        .collect();
+    // A later mention in dictated content cannot open the first editor write.
+    match exact_leading_activation_body(text, phrase)
+        .or_else(|| strip_activation_with_bounded_lead_in(text, &content, 0))
+    {
+        Some(body) if automatic_wake_text_counts_as_body(&body) => Ok(()),
+        Some(_) => Err("no_body_after_wake"),
+        None if guard.local_activation_text.is_some() => Err("verified_wake_revision_conflict"),
+        None => Err("wake_boundary_unmapped"),
+    }
+}
+
+#[cfg(test)]
+fn local_device_phrase_has_body(text: &str, wake: Option<&AutomaticWakeGuard>) -> bool {
+    local_device_phrase_body(text, wake).is_ok()
+}
+
+fn admit_local_device_phrase(
+    inner: &Arc<Inner>, owner: SessionId, first: bool, text: &str,
+) -> Result<(), &'static str> {
+    use crate::coordinator::source_integrity::{
+        qualify_active_source_integrity, SourceIntegrityOwner, SourceIntegrityQualification,
+    };
+
+    if first {
+        let wake = inner.embedded_audio_automatic_wake_guard.lock();
+        let wake = wake.as_ref().filter(|guard| guard.session_id == owner);
+        if let Err(detail) = local_device_phrase_body(text, wake) {
+            log::info!(
+                "[local-dictation] first phrase held session_id={owner} detail={detail} recognized_chars={} verified_boundary={}",
+                text.chars().count(),
+                wake.is_some_and(|guard| guard.local_activation_text.is_some()),
+            );
+            return Err("wake_prefix_or_body");
+        }
+    }
+    let Some(ledger) = embedded_source_integrity_ledger_for_session(inner, owner) else {
+        return Err("source_ledger_unavailable");
+    };
+    let Ok(mut ledger) = ledger.lock() else {
+        return Err("source_ledger_unavailable");
+    };
+    let session = SourceIntegrityOwner::Session(owner);
+    match qualify_active_source_integrity(session, session, &mut ledger, None).verdict {
+        SourceIntegrityQualification::Allowed => Ok(()),
+        _ => Err("source_integrity"),
+    }
+}
+
+fn append_companion_phrase(
+    inner: &Arc<Inner>, owner: SessionId, capture: &LocalDictationCapture,
+    start: u64, end: u64, phrase: &str, source: DictationInputSource,
+) -> LocalPhraseDispatch {
     use crate::asr::local::companion_provider::join_local_phrases;
+    let asr = &capture.asr;
 
     if phrase.trim().is_empty() || !crate::insertion::clipboard_transport_is_reversible() {
-        return false;
+        return LocalPhraseDispatch::Finished;
     }
     let Some(origin) = inner.dictation_clipboard_origin.lock().as_ref()
         .filter(|(session, _)| *session == owner).map(|(_, ticket)| *ticket)
-    else { return false; };
+    else { return LocalPhraseDispatch::Finished; };
 
     // Serialize an accepted append and its audio boundary with the STOP
     // decoder. A late phrase can't advance the cut without dispatching.
     let mut prefix = asr.local_phrase_prefix.blocking_lock();
-    if prefix.end_ms != start || !local_editor_target_is_listening(inner, owner) {
-        return false;
+    if prefix.end_ms != start {
+        return LocalPhraseDispatch::Finished;
+    }
+    if !local_editor_target_is_listening(inner, owner) {
+        return LocalPhraseDispatch::RetryBeforeDispatch;
+    }
+    if source == DictationInputSource::EmbeddedBle {
+        if let Err(reason) = admit_local_device_phrase(inner, owner, start == 0, phrase) {
+            log::info!("[local-dictation] phrase admission deferred session_id={owner} reason={reason}");
+            return LocalPhraseDispatch::Finished;
+        }
     }
     let raw = join_local_phrases(&prefix.raw_text, phrase.trim());
     let Some(display) = pause_early_display_text(inner, owner, &raw) else {
-        return false;
+        return LocalPhraseDispatch::Finished;
     };
     let (before, _) = pause_early_delivery_session_state(inner, owner);
     let Some(delta) = display.strip_prefix(&before) else {
-        return false;
+        return LocalPhraseDispatch::Finished;
     };
     if delta.trim().is_empty() {
-        return false;
+        return LocalPhraseDispatch::Finished;
     }
     let key = embedded_audio_partial_preview_stability_key(&display);
-    if key.is_empty() || !local_editor_target_is_listening(inner, owner) {
-        return false;
+    if key.is_empty() {
+        return LocalPhraseDispatch::Finished;
+    }
+    if !local_editor_target_is_listening(inner, owner) {
+        return LocalPhraseDispatch::RetryBeforeDispatch;
     }
     pause_early_delivery_reserve(inner, owner, display.clone(), key.clone(), key);
     let guard = Arc::clone(inner);
@@ -213,135 +565,149 @@ fn append_companion_phrase(
         drop(ledger);
         prefix.raw_text = raw;
         prefix.end_ms = end;
-        log::info!("[companion-paraformer] phrase appended session_id={owner} audio_end_ms={end} chars={} status={:?}",
+        let tail_receipt = if inner.prefs.get().owner_activity_only { result.receipt } else { None };
+        asr.watch_tail_receipt(start, end, &prefix.raw_text, Arc::clone(&capture.evidence), tail_receipt);
+        log::info!("[local-dictation] phrase appended session_id={owner} audio_end_ms={end} chars={} status={:?} source={source:?}",
             delta.chars().count(), result.status);
-        false
+        LocalPhraseDispatch::Finished
     } else {
         pause_early_delivery_rollback(inner, owner);
-        log::info!("[companion-paraformer] phrase deferred session_id={owner} status={:?}", result.status);
-        // Deferred means no paste shortcut was sent. A dispatched but
-        // unconfirmed paste never replays at the same audio boundary.
-        result.status == InsertStatus::DeferredNoTarget
+        log::info!("[local-dictation] phrase deferred session_id={owner} status={:?}", result.status);
+        deferred_local_phrase_dispatch(result.status, result.range_permission)
     }
 }
 
-fn spawn_local_microphone_tasks(
+fn spawn_local_dictation_tasks(
     inner: &Arc<Inner>,
     owner: SessionId,
-    capture: Arc<LocalMicrophoneConsumer>,
-    manual_trigger: bool,
+    capture: Arc<LocalDictationCapture>,
+    source: DictationInputSource,
 ) {
-    // Native Ctrl sessions use the wake body's endpoint guard too. The
-    // actual trigger tells us whether source zero belongs to manual speech.
-    let phrase_mode = streaming_composition_disabled_by_env()
-        && manual_trigger;
-    if phrase_mode {
-        log::info!("[companion-paraformer] manual phrase delivery enabled session_id={owner}");
-        spawn_companion_phrase_delivery(Arc::clone(inner), owner, Arc::clone(&capture));
-    }
-    let endpoint_inner = Arc::clone(inner);
-    let endpoint_capture = Arc::clone(&capture);
+    spawn_companion_phrase_delivery(Arc::clone(inner), owner, Arc::clone(&capture), source);
+    spawn_local_dictation_endpoint(Arc::clone(inner), owner, Arc::clone(&capture), source);
+    let model = capture.asr.model;
+    spawn_local_dictation_preview(Arc::clone(inner), owner, capture, source);
+    // Keep recording while the selected dictation model warms up.
+    async_runtime::spawn(async move {
+        if let Err(error) = crate::asr::local::companion_models::prepare(model).await {
+            log::warn!("[local-dictation] warmup unavailable source={source:?} session_id={owner}: {error}");
+        }
+    });
+}
+
+fn spawn_local_dictation_endpoint(
+    inner: Arc<Inner>,
+    owner: SessionId,
+    capture: Arc<LocalDictationCapture>,
+    source: DictationInputSource,
+) {
     async_runtime::spawn(async move {
         let mut observation =
             LocalVadStopObservation::new(LocalSpeechEvidence::default(), Instant::now());
-        while local_microphone_is_active(&endpoint_inner, owner) {
+        while local_dictation_is_active(&inner, owner) {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            let transition = {
-                // Use the latest analyzed window and the PCM frontier at the
-                // actual STOP claim. The audio callback cannot advance capture
-                // while this decision is made, and unknown/pending VAD holds it.
-                let captured = endpoint_capture.capture.lock();
-                let evidence = endpoint_capture.evidence.lock();
-                let now = Instant::now();
-                observation.observe(*evidence, now);
-                let no_speech =
-                    evidence.activity_epoch == 0 && evidence.last_detected_speech_end_ms.is_none();
-                let tail_analyzed = captured.1.saturating_sub(evidence.analyzed_through_samples)
-                    <= 2 * crate::speech_vad_windows::VAD_WINDOW_SAMPLES as u64;
-                if local_microphone_stop_due(&observation, captured.1 / 16, now)
-                    && (!no_speech || tail_analyzed)
-                {
-                    let transition = claim_native_microphone_stop(&endpoint_inner, owner);
-                    if transition.is_some() {
-                        endpoint_capture.asr.mark_automatic_stop_speech_end(evidence.last_detected_speech_end_ms);
+            match source {
+                DictationInputSource::Microphone => {
+                    let transition = claim_local_quiet_stop(&capture, &mut observation, || {
+                        claim_native_microphone_stop(&inner, owner)
+                    });
+                    if let Some(transition) = transition {
+                        log::info!("[local-dictation] microphone quiet stop session_id={owner}");
+                        let _ = finish_end_session_after_stop_transition(&inner, transition).await;
+                        break;
                     }
-                    if no_speech && transition.is_some() {
-                        // A fully quiet take can produce captions such as
-                        // "(sad music)" in Whisper. Never deliver those.
-                        endpoint_capture.asr.mark_confirmed_no_speech();
-                    }
-                    transition
-                } else {
-                    None
                 }
-            };
-            if let Some(transition) = transition {
-                log::info!("[companion-paraformer] microphone quiet stop session_id={owner}");
-                let _ = finish_end_session_after_stop_transition(&endpoint_inner, transition).await;
-                break;
+                DictationInputSource::EmbeddedBle => {
+                    match request_local_embedded_quiet_stop(
+                        &inner,
+                        owner,
+                        &capture,
+                        &mut observation,
+                    )
+                    .await
+                    {
+                        Ok(true) => {
+                            log::info!("[local-dictation] Listener quiet stop session_id={owner}");
+                            break;
+                        }
+                        Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+                        Ok(false) => {}
+                    }
+                }
             }
         }
     });
 
-    // Keep recording while the dictation model warms up.
+}
+
+fn spawn_local_dictation_preview(
+    inner: Arc<Inner>,
+    owner: SessionId,
+    capture: Arc<LocalDictationCapture>,
+    source: DictationInputSource,
+) {
     async_runtime::spawn(async move {
-        if let Err(error) = crate::asr::local::companion_paraformer::prepare().await {
-            log::warn!("[companion-paraformer] microphone warmup unavailable session_id={owner}: {error}");
-        }
-    });
-    let preview_inner = Arc::clone(inner);
-    async_runtime::spawn(async move {
-        let mut editor_checked = false;
         let mut previous_end = 0;
         let mut previous_text = String::new();
-        while local_microphone_is_active(&preview_inner, owner) {
+        let mut sealed_preview = LocalPhrasePrefix::default();
+        while local_dictation_is_active(&inner, owner) {
             tokio::time::sleep(Duration::from_millis(120)).await;
-            if !local_microphone_is_active(&preview_inner, owner) {
+            if !local_dictation_is_active(&inner, owner) {
                 break;
             }
             let evidence = *capture.evidence.lock();
             let Some(end) = local_preview_end_ms(evidence, previous_end) else {
                 continue;
             };
-            previous_end = end;
-            let complete = end <= LOCAL_PREVIEW_PREFIX_MS;
-            let window = if complete { end as usize } else { LOCAL_PREVIEW_WINDOW_MS };
-            let pcm = capture.asr.preview_pcm(end, window);
-            let text = match crate::asr::local::companion_paraformer::preview(pcm).await {
+            if let Ok(committed) = capture.asr.local_phrase_prefix.try_lock() {
+                advance_local_preview_checkpoint(&mut sealed_preview, &committed, end);
+            }
+            if sealed_preview.end_ms >= end {
+                continue;
+            }
+            let (decoded_end, pcm, segment_complete) =
+                local_preview_pcm(&capture.asr, sealed_preview.end_ms, end);
+            let decoded_ms = decoded_end.saturating_sub(sealed_preview.end_ms);
+            let result = if segment_complete {
+                // A sealed segment cannot be skipped when a concurrent phrase
+                // briefly holds the model; it supplies the next preview's head.
+                crate::asr::local::companion_models::transcribe(
+                    capture.asr.model, pcm.into(), local_dictation_transcribe_timeout(),
+                ).await.map(CompanionPreview::Decoded)
+            } else {
+                crate::asr::local::companion_models::preview(capture.asr.model, pcm).await
+            };
+            let attempt_end = if segment_complete { decoded_end } else { end };
+            let text = match finish_local_preview_attempt(result, attempt_end, &mut previous_end) {
                 Ok(Some(text)) => text,
                 Ok(None) => continue,
                 Err(error) => {
-                    log::warn!("[companion-paraformer] microphone preview skipped session_id={owner}: {error}");
+                    log::warn!("[local-dictation] preview skipped source={source:?} session_id={owner}: {error}");
                     continue;
                 }
             };
+            if !segment_complete && text.trim().is_empty() {
+                continue;
+            }
             let text = crate::asr::local::punctuation::restore_chinese_punctuation(text, true).await;
-            if !local_microphone_is_active(&preview_inner, owner) {
+            if !local_dictation_is_active(&inner, owner) {
                 break;
+            }
+            let text = crate::asr::local::companion_provider::join_local_phrases(&sealed_preview.raw_text, &text);
+            if segment_complete {
+                sealed_preview.raw_text.clone_from(&text);
+                sealed_preview.end_ms = decoded_end;
             }
             if text.is_empty() || text == previous_text {
                 continue;
             }
-            if publish_dictation_capsule(
-                &preview_inner,
-                owner,
-                DictationUiState::Recording,
-                0.0,
-                Some(text.clone()),
-                None,
-            ) {
+            // Preview is presentation only. Both input sources use the
+            // settled-phrase writer for edits to the active document.
+            if update_embedded_audio_visual_preview(&inner, owner, text.clone()) {
                 log::info!(
-                    "[companion-paraformer] microphone preview session_id={owner} audio_ms={end} engine=companion-paraformer"
+                    "[local-dictation] preview source={source:?} session_id={owner} audio_ms={end} decoded_ms={decoded_ms} engine={}",
+                    capture.asr.model.provider_id()
                 );
-                if complete && !phrase_mode {
-                    if streaming_composition_disabled_by_env() {
-                        local_native_editor_preview(&preview_inner, owner, &text).await;
-                    } else {
-                        publish_local_streaming_composition(
-                            &preview_inner, owner, &text, &mut editor_checked,
-                        ).await;
-                    }
-                }
                 previous_text = text;
             }
         }
@@ -350,7 +716,431 @@ fn spawn_local_microphone_tasks(
 
 #[cfg(test)]
 mod local_microphone_tests {
+    #[tokio::test]
+    #[ignore = "requires bundled VAD and neutral PCM fixture"]
+    async fn local_final_audio_drains_the_real_vad_without_losing_a_spoken_i() {
+        use crate::asr::local::companion_models::CompanionModel;
+        use crate::recorder::AudioConsumer;
+
+        let i_pcm = std::fs::read(std::env::var_os("LISTENER_FINAL_AUDIO_SPOKEN_I").unwrap()).unwrap();
+        let quiet: Vec<u8> = (0..49_123).flat_map(|n| {
+            let signal = (std::f64::consts::TAU * 53.0 * n as f64 / 16_000.0).sin();
+            ((signal * 128.0) as i16).to_le_bytes()
+        }).collect();
+        let new_capture = || LocalDictationCapture::new(Arc::new(
+            CompanionDictationAsr::new(CompanionModel::SenseVoice),
+        ));
+
+        let no_voice = new_capture();
+        for chunk in quiet.chunks(640) {
+            no_voice.consume_pcm_chunk(chunk);
+        }
+        let silent = no_voice.transcribe(Duration::from_secs(15)).await.unwrap();
+        assert_eq!(silent.text, "");
+        assert_eq!(silent.duration_ms, quiet.len() as u64 / 32);
+
+        let with_voice = new_capture();
+        for chunk in quiet.chunks(640).chain(i_pcm.chunks(640)) {
+            with_voice.consume_pcm_chunk(chunk);
+        }
+        let last_sample = (quiet.len() + i_pcm.len()) as u64 / 2;
+        let coverage = tokio::time::timeout(Duration::from_secs(3), with_voice.seal_audio().unwrap())
+            .await.unwrap().unwrap();
+        assert_eq!(coverage.analyzed_through, last_sample);
+        let speech_end = coverage.last_possible_speech_end.expect("spoken I is possible speech");
+        assert!(speech_end > quiet.len() as u64 / 2);
+        assert!(speech_end <= last_sample);
+        assert!(coverage.decode_end(quiet.len() as u64 / 2, last_sample) >= speech_end);
+        with_voice.consume_pcm_chunk(&[1, 0]);
+        assert_eq!(with_voice.audio.lock().captured_samples, last_sample);
+    }
+
     use super::*;
+
+    #[test]
+    fn local_phrase_delivery_retries_the_same_decoded_pause_until_the_editor_is_ready() {
+        use crate::insertion::SessionRangePermission::NotRequested;
+
+        let start = Instant::now();
+        let evidence = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::NonSpeech,
+            last_detected_speech_end_ms: Some(1_200),
+            analyzed_through_ms: 2_000,
+            ..LocalSpeechEvidence::default()
+        };
+        let boundary = local_phrase_boundary(evidence, 0);
+        let mut delivery = LocalPhraseDelivery::default();
+        let mut phrase = delivery.next(0, boundary, start).expect("first confirmed pause");
+        assert_eq!((phrase.start, phrase.end), (0, 1_400));
+        assert!(phrase.text.is_none());
+        let text: Arc<str> = "请继续记录。".into();
+        phrase.text = Some(Arc::clone(&text));
+        for (deferred_at, available_at) in [(0, 240), (240, 720)] {
+            assert_eq!(
+                deferred_local_phrase_dispatch(InsertStatus::DeferredNoTarget, NotRequested),
+                LocalPhraseDispatch::RetryBeforeDispatch,
+            );
+            delivery.defer(phrase, start + Duration::from_millis(deferred_at));
+            assert!(delivery.next(0, boundary, start + Duration::from_millis(available_at - 1)).is_none());
+            assert!(delivery.next(0, None, start + Duration::from_millis(available_at)).is_none());
+            let next = delivery.next(0, boundary, start + Duration::from_millis(available_at + 1))
+                .expect("the same quiet phrase should remain eligible after a transient onset");
+            assert!(Arc::ptr_eq(&text, next.text.as_ref().unwrap()));
+            phrase = next;
+        }
+        assert_eq!(
+            deferred_local_phrase_dispatch(InsertStatus::PasteSent, NotRequested),
+            LocalPhraseDispatch::Finished,
+        );
+        assert!(delivery.next(1_400, boundary, start + Duration::from_secs(2)).is_none());
+    }
+
+    #[test]
+    fn local_phrase_delivery_retries_transient_decode_failure_for_the_same_pcm() {
+        let now = Instant::now();
+        let mut delivery = LocalPhraseDelivery::default();
+        let phrase = delivery.next(0, Some(1_400), now).unwrap();
+        delivery.defer(phrase, now);
+        assert!(delivery.next(0, Some(1_400), now + Duration::from_millis(239)).is_none());
+        assert!(delivery.next(0, None, now + Duration::from_millis(240)).is_none());
+        let phrase = delivery.next(0, Some(1_400), now + Duration::from_millis(300)).unwrap();
+        assert_eq!((phrase.start, phrase.end), (0, 1_400));
+        assert!(phrase.text.is_none());
+        assert_eq!(phrase.retry_delay, Duration::from_millis(480));
+    }
+
+    #[test]
+    fn local_phrase_delivery_cannot_replay_after_new_speech_or_an_unsafe_write_result() {
+        use crate::insertion::SessionRangePermission::{NotRequested, Revoked};
+
+        let now = Instant::now();
+        let mut delivery = LocalPhraseDelivery::default();
+        let mut phrase = delivery.next(0, Some(1_400), now).unwrap();
+        phrase.text = Some("旧停顿".into());
+        delivery.defer(phrase, now);
+        assert!(delivery.next(0, None, now + Duration::from_secs(1)).is_none());
+        let phrase = delivery.next(0, Some(2_300), now + Duration::from_secs(2)).unwrap();
+        assert_eq!((phrase.start, phrase.end), (0, 2_300));
+        assert!(phrase.text.is_none());
+        assert!(delivery.next(0, Some(1_400), now + Duration::from_secs(3)).is_none());
+        for (status, permission) in [
+            (InsertStatus::DeferredNoTarget, Revoked),
+            (InsertStatus::SubmittedUnconfirmed, NotRequested),
+            (InsertStatus::CopiedFallback, NotRequested),
+            (InsertStatus::Failed, NotRequested),
+        ] {
+            assert_eq!(deferred_local_phrase_dispatch(status, permission), LocalPhraseDispatch::Finished);
+        }
+    }
+
+    #[test]
+    fn deferred_local_preview_is_retried_on_the_same_quiet_audio() {
+        let quiet = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::NonSpeech,
+            analyzed_through_ms: 2_100,
+            last_detected_speech_end_ms: Some(1_500),
+            ..LocalSpeechEvidence::default()
+        };
+        let mut previous_end = 0;
+        let end = local_preview_end_ms(quiet, previous_end).unwrap();
+        assert_eq!(end, 1_750);
+
+        assert_eq!(
+            finish_local_preview_attempt(Ok(CompanionPreview::Deferred), end, &mut previous_end),
+            Ok(None),
+        );
+        assert_eq!(local_preview_end_ms(quiet, previous_end), Some(end));
+
+        assert_eq!(
+            finish_local_preview_attempt(
+                Ok(CompanionPreview::Decoded("继续记录。".into())),
+                end,
+                &mut previous_end,
+            ),
+            Ok(Some("继续记录。".into())),
+        );
+        assert_eq!(local_preview_end_ms(quiet, previous_end), None);
+
+        // A genuine blank result has already visited this PCM and should not
+        // keep re-decoding it throughout the pause.
+        previous_end = 0;
+        assert_eq!(
+            finish_local_preview_attempt(
+                Ok(CompanionPreview::Decoded(String::new())),
+                end,
+                &mut previous_end,
+            ),
+            Ok(Some(String::new())),
+        );
+        assert_eq!(local_preview_end_ms(quiet, previous_end), None);
+    }
+
+    #[test]
+    fn preview_reuses_committed_audio_without_changing_the_visible_prefix() {
+        use crate::asr::local::companion_provider::join_local_phrases;
+        use crate::recorder::AudioConsumer;
+
+        let asr = CompanionDictationAsr::new(crate::asr::local::companion_models::CompanionModel::Paraformer);
+        asr.consume_pcm_chunk(&vec![0; 19_000 * 32]);
+        let mut preview = LocalPhrasePrefix::default();
+        let delivered = LocalPhrasePrefix { end_ms: 15_000, raw_text: "已经上屏。".into() };
+        advance_local_preview_checkpoint(&mut preview, &delivered, 14_000);
+        assert_eq!(preview.end_ms, 0);
+
+        advance_local_preview_checkpoint(&mut preview, &delivered, 19_000);
+        let (end, pcm, split) = local_preview_pcm(&asr, preview.end_ms, 19_000);
+        assert_eq!(end, 19_000);
+        assert_eq!(pcm.len(), 4_000 * 32);
+        assert!(!split);
+        assert_eq!(join_local_phrases(&preview.raw_text, "继续听写"), "已经上屏。继续听写");
+
+        advance_local_preview_checkpoint(&mut preview, &LocalPhrasePrefix::default(), end);
+        assert_eq!(preview.end_ms, delivered.end_ms);
+    }
+
+    #[test]
+    fn long_local_preview_keeps_the_start_and_continues_after_each_split() {
+        use crate::asr::local::companion_provider::join_local_phrases;
+        use crate::recorder::AudioConsumer;
+
+        let asr = CompanionDictationAsr::new(crate::asr::local::companion_models::CompanionModel::Paraformer);
+        asr.consume_pcm_chunk(&vec![0; 50_000 * 32]);
+        let owner = SessionId::new_v4();
+        let mut visible = crate::speech_decision_kernel::RecordingPreviewController::default();
+        visible.begin_session(owner);
+        let first_text = "开始录音，今天的第一段文字已经出现在屏幕上。";
+        assert!(visible.observe_provisional(owner, first_text).is_some());
+
+        let (early_end, early_pcm, early_split) = local_preview_pcm(&asr, 0, 17_000);
+        assert_eq!(early_end, 17_000);
+        assert_eq!(early_pcm.len(), 17_000 * 32);
+        assert!(!early_split);
+
+        let (first_end, first_pcm, first_split) = local_preview_pcm(&asr, 0, 22_000);
+        assert!(first_split);
+        assert_eq!(first_pcm.len() as u64, first_end * 32);
+        let (next_end, next_pcm, next_split) = local_preview_pcm(&asr, first_end, 22_000);
+        assert!(!next_split);
+        assert_eq!(next_end, 22_000);
+        assert_eq!(next_pcm.len() as u64, (next_end - first_end) * 32);
+
+        let second_text = "继续说第二段。";
+        assert!(visible.observe_provisional(owner, second_text).is_none());
+        let cumulative = join_local_phrases(first_text, second_text);
+        assert_eq!(visible.observe_provisional(owner, &cumulative), Some(cumulative));
+        let (third_end, third_pcm, third_split) = local_preview_pcm(&asr, next_end, 50_000);
+        assert!(third_split);
+        assert_eq!(third_pcm.len() as u64, (third_end - next_end) * 32);
+    }
+
+    #[test]
+    fn device_early_write_uses_the_confirmed_wake_with_a_bounded_lead_in() {
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        arm_automatic_wake_text_guard(inner, SessionId::new_v4(), "开始录音".into(), 0);
+        let slot = inner.embedded_audio_automatic_wake_guard.lock();
+        let wake = slot.as_ref();
+        assert!(local_device_phrase_has_body("今天继续记录。", None));
+        assert!(local_device_phrase_has_body("开始录音，今天继续记录。", wake));
+        assert!(local_device_phrase_has_body("嗯，开始录音，今天继续记录。", wake));
+        assert!(local_device_phrase_has_body("好，开始录音，今天继续记录。", wake));
+        assert!(local_device_phrase_has_body("好了，开始录音，今天继续记录。", wake));
+        assert!(!local_device_phrase_has_body("开始录音。", wake));
+        assert!(!local_device_phrase_has_body("嗯。", wake));
+        assert!(!local_device_phrase_has_body("好，开始录音。嗯。", wake));
+        assert!(!local_device_phrase_has_body("别人说，开始录音，今天继续。", wake));
+        assert!(!local_device_phrase_has_body("开始录，今天继续。", wake));
+        assert!(!local_device_phrase_has_body("今天继续记录。", wake));
+    }
+
+    #[test]
+    fn local_activation_proof_is_shared_by_preview_early_delivery_and_final() {
+        use crate::transcript_boundary::LocalActivationTextEvidence;
+
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        let session = SessionId::new_v4();
+        arm_automatic_wake_text_guard(inner, session, "开始录音".into(), 0);
+        let recognized = "试一下，开始录音，继续说。";
+        let unrelated = "另一句，开始录音，继续说。";
+        {
+            let mut slot = inner.embedded_audio_automatic_wake_guard.lock();
+            let guard = slot.as_mut().unwrap();
+            assert!(!local_device_phrase_has_body(recognized, Some(guard)));
+            guard.local_activation_text = LocalActivationTextEvidence::from_verifier_text(
+                recognized, "开始录音",
+            );
+            assert!(!local_device_phrase_has_body(unrelated, Some(guard)));
+            assert!(!local_device_phrase_has_body("试一下，开始录音。", Some(guard)));
+            assert!(local_device_phrase_has_body(recognized, Some(guard)));
+        }
+        let source = "试一下，开始录音。继续说，正文里还可以提到开始录音。";
+        let expected = "试一下，继续说，正文里还可以提到开始录音。";
+        assert_eq!(filter_dictation_visual_preview_text(inner, session, source), expected);
+        let resolved = resolve_automatic_wake_text(inner, session, source, false);
+        assert!(resolved.activation_resolved);
+        assert_eq!(resolved.text, expected);
+        assert_eq!(pause_early_display_text(inner, session, source).as_deref(), Some(expected));
+        assert!(!resolve_automatic_wake_text(inner, session, unrelated, false).activation_resolved);
+        assert!(!resolve_automatic_wake_text(inner, SessionId::new_v4(), source, false).activation_resolved);
+        assert!(LocalActivationTextEvidence::from_verifier_text(
+            "试一下，开始录音，再说开始录音。", "开始录音",
+        ).is_none());
+    }
+
+    #[test]
+    fn leading_wake_revision_needs_the_verified_body_and_wake_head() {
+        use crate::transcript_boundary::LocalActivationTextEvidence;
+
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        let session = SessionId::new_v4();
+        arm_automatic_wake_text_guard(inner, session, "开始录音".into(), 0);
+        let recognized = "开始录音，今天检查第二份报告。";
+        let revised = "开始陆营，今天检查第二份报告，正文可以再提开始录音。";
+        let expected = "今天检查第二份报告，正文可以再提开始录音。";
+        {
+            let mut slot = inner.embedded_audio_automatic_wake_guard.lock();
+            let guard = slot.as_mut().unwrap();
+            assert_eq!(local_device_phrase_body(revised, Some(guard)), Err("wake_boundary_unmapped"));
+            guard.local_activation_text =
+                LocalActivationTextEvidence::from_verifier_text(recognized, "开始录音");
+            assert!(local_device_phrase_has_body(revised, Some(guard)));
+            assert_eq!(
+                local_device_phrase_body("开始陆营，明天再检查第二份报告。", Some(guard)),
+                Err("verified_wake_revision_conflict")
+            );
+            for unrelated in [
+                "现在陆营，今天检查第二份报告。",
+                "开始陆营，明天再检查第二份报告。",
+                "开始陆营，先说别的，今天检查第二份报告。",
+                "开始陆营，今天检查第二份报告，今天检查第二份报告。",
+                "开始陆营。",
+            ] {
+                assert!(!local_device_phrase_has_body(unrelated, Some(guard)));
+            }
+        }
+        assert_eq!(filter_dictation_visual_preview_text(inner, session, revised), expected);
+        assert_eq!(pause_early_display_text(inner, session, revised).as_deref(), Some(expected));
+        let final_text = resolve_automatic_wake_text(inner, session, revised, false);
+        assert!(final_text.activation_resolved);
+        assert_eq!(final_text.text, expected);
+        assert!(!resolve_automatic_wake_text(inner, SessionId::new_v4(), revised, false).activation_resolved);
+    }
+
+    #[test]
+    fn wake_only_replay_resolves_first_phrase_without_eating_later_words() {
+        use crate::transcript_boundary::{LocalActivationTextEvidence, LocalWakeReplaySource};
+
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        let owner = SessionId::new_v4();
+        arm_automatic_wake_text_guard(inner, owner, "开始录音".into(), 0);
+        let ledger = Arc::new(std::sync::Mutex::new(SourceAdmissionDependencyLedger::default()));
+        register_embedded_source_integrity_ledger(inner, owner, &ledger);
+        let proof = LocalActivationTextEvidence::from_verifier_text("开始录音。", "开始录音").unwrap();
+        assert!(proof.needs_wake_only_replay());
+        let source = LocalWakeReplaySource::from_pcm(&[0, 1, 2, 3]);
+        assert!(source.matches(&[0, 1, 2, 3]));
+        assert!(!source.matches(&[0, 1, 2, 4]));
+        assert!(!source.matches(&[0, 1, 2, 3, 4, 5]));
+
+        let text = "开始陆营，今天记录末词，也要保留开始陆营这几个字。";
+        let expected = "今天记录末词，也要保留开始陆营这几个字。";
+        inner.embedded_audio_automatic_wake_guard.lock().as_mut().unwrap().local_activation_text =
+            Some(proof);
+        assert_eq!(admit_local_device_phrase(inner, owner, true, text), Err("wake_prefix_or_body"));
+        for unproven in ["开始录音。", "现在陆营。", "开始陆营之后", "现在陆营，开始陆营。"] {
+            assert!(proof.with_replayed_prefix("开始录音", unproven).is_none());
+        }
+        let replay = proof.with_replayed_prefix("开始录音", "开始陆营。").unwrap();
+        inner.embedded_audio_automatic_wake_guard.lock().as_mut().unwrap().local_activation_text =
+            Some(replay);
+        assert!(admit_local_device_phrase(inner, owner, true, text).is_ok());
+        assert_eq!(pause_early_display_text(inner, owner, text).as_deref(), Some(expected));
+        assert_eq!(filter_dictation_visual_preview_text(inner, owner, text), expected);
+        assert_eq!(resolve_automatic_wake_text(inner, owner, text, false).text, expected);
+        for untrusted in ["开始陆营。", "开始陆营今天记录。", "旁人说开始陆营，今天记录。"] {
+            assert!(admit_local_device_phrase(inner, owner, true, untrusted).is_err());
+        }
+        assert!(!resolve_automatic_wake_text(inner, SessionId::new_v4(), text, false).activation_resolved);
+    }
+
+    #[test]
+    fn wake_only_pause_keeps_replay_for_the_next_phrase() {
+        use crate::transcript_boundary::{LocalActivationTextEvidence, LocalWakeReplaySource};
+
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        let owner = SessionId::new_v4();
+        arm_automatic_wake_text_guard(inner, owner, "开始录音".into(), 0);
+        let proof = LocalActivationTextEvidence::from_verifier_text("开始录音。", "开始录音").unwrap();
+        let replay = proof.with_replayed_prefix("开始录音", "开始陆营。").unwrap();
+        let source = LocalWakeReplaySource::from_pcm(&[0, 1, 2, 3]);
+        {
+            let mut slot = inner.embedded_audio_automatic_wake_guard.lock();
+            let guard = slot.as_mut().unwrap();
+            guard.local_activation_text = Some(proof);
+            guard.local_wake_replay = Some(source);
+        }
+        let ledger = Arc::new(std::sync::Mutex::new(SourceAdmissionDependencyLedger::default()));
+        register_embedded_source_integrity_ledger(inner, owner, &ledger);
+
+        assert_eq!(admit_local_device_phrase(inner, owner, true, "开始陆营。"), Err("wake_prefix_or_body"));
+        let different_pcm = LocalWakeReplaySource::from_pcm(&[0, 1, 2, 4]);
+        assert!(!finish_local_wake_replay(inner, SessionId::new_v4(), proof, source, Some(replay)));
+        assert!(!finish_local_wake_replay(inner, owner, proof, different_pcm, Some(replay)));
+        assert!(finish_local_wake_replay(inner, owner, proof, source, Some(replay)));
+        assert!(!finish_local_wake_replay(inner, owner, proof, source, Some(replay)));
+        assert_eq!(admit_local_device_phrase(inner, owner, true, "开始陆营。"), Err("wake_prefix_or_body"));
+        let next = "开始陆营，随后记下这次会议的末词。";
+        let expected = "随后记下这次会议的末词。";
+        assert!(admit_local_device_phrase(inner, owner, true, next).is_ok());
+        assert_eq!(pause_early_display_text(inner, owner, next).as_deref(), Some(expected));
+        assert_eq!(resolve_automatic_wake_text(inner, owner, next, false).text, expected);
+
+        let next_owner = SessionId::new_v4();
+        arm_automatic_wake_text_guard(inner, next_owner, "开始录音".into(), 0);
+        {
+            let mut slot = inner.embedded_audio_automatic_wake_guard.lock();
+            let guard = slot.as_mut().unwrap();
+            guard.local_activation_text = Some(proof);
+            guard.local_wake_replay = Some(source);
+            guard.stop_requested = true;
+        }
+        assert!(!finish_local_wake_replay(inner, next_owner, proof, source, Some(replay)));
+    }
+
+    #[test]
+    fn attached_terminal_body_can_write_without_repeating_the_wake_phrase() {
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        let owner = SessionId::new_v4();
+        arm_automatic_wake_text_guard(inner, owner, "开始录音".into(), 0);
+        let ledger = Arc::new(std::sync::Mutex::new(SourceAdmissionDependencyLedger::default()));
+        register_embedded_source_integrity_ledger(inner, owner, &ledger);
+        let first_body = "今天继续记录。";
+        assert_eq!(
+            admit_local_device_phrase(inner, owner, true, first_body),
+            Err("wake_prefix_or_body")
+        );
+
+        inner.embedded_audio_automatic_wake_guard.lock().as_mut().unwrap().terminal_body_attached =
+            true;
+        assert!(admit_local_device_phrase(inner, owner, true, first_body).is_ok());
+        assert!(admit_local_device_phrase(inner, owner, true, "今天继续记录，明天汇总尾句。")
+            .is_ok());
+        for no_body in ["", "嗯。", "开始录。", "开始录音。", "好，开始录音。嗯。"] {
+            assert_eq!(
+                admit_local_device_phrase(inner, owner, true, no_body),
+                Err("wake_prefix_or_body")
+            );
+        }
+        assert_eq!(
+            admit_local_device_phrase(inner, SessionId::new_v4(), true, first_body),
+            Err("source_ledger_unavailable")
+        );
+    }
 
     #[test]
     fn preview_advances_with_speech_and_does_not_extend_in_silence() {
@@ -434,8 +1224,8 @@ mod local_microphone_tests {
             ..observation.evidence
         };
         observation.observe(quiet, now);
-        assert!(local_microphone_stop_due(&observation, 5_020, now));
-        assert!(!local_microphone_stop_due(&observation, 5_251, now));
+        assert!(local_dictation_stop_due(&observation, 5_020, now));
+        assert!(!local_dictation_stop_due(&observation, 5_251, now));
         observation.observe(
             LocalSpeechEvidence {
                 state: LocalSpeechActivityState::PendingSpeech,
@@ -446,7 +1236,7 @@ mod local_microphone_tests {
             },
             now,
         );
-        assert!(!local_microphone_stop_due(&observation, 5_040, now));
+        assert!(!local_dictation_stop_due(&observation, 5_040, now));
         let initial = LocalVadStopObservation::new(
             LocalSpeechEvidence {
                 state: LocalSpeechActivityState::NonSpeech,
@@ -456,6 +1246,90 @@ mod local_microphone_tests {
             },
             now,
         );
-        assert!(local_microphone_stop_due(&initial, 8_000, now));
+        assert!(local_dictation_stop_due(&initial, 8_000, now));
+    }
+
+    #[tokio::test]
+    async fn computer_microphone_does_not_stop_the_connected_listener() {
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        let owner = SessionId::new_v4();
+        {
+            let mut state = inner.state.lock();
+            state.session_id = owner;
+            state.phase = SessionPhase::Listening;
+            state.computer_microphone = true;
+        }
+        register_embedded_ble_cancel_flag(inner, &Arc::new(AtomicBool::new(false)));
+        assert!(!request_embedded_ble_recording_stop_from_host(inner, "test_mouse_stop")
+            .await.unwrap());
+        assert_eq!(inner.state.lock().phase, SessionPhase::Listening);
+    }
+
+    #[tokio::test]
+    async fn local_device_wake_requests_one_firmware_stop_after_confirmed_quiet() {
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        let owner = SessionId::new_v4();
+        let embedded_session_id = 42;
+        {
+            let mut state = inner.state.lock();
+            state.session_id = owner;
+            state.phase = SessionPhase::Listening;
+        }
+        register_embedded_ble_cancel_flag(inner, &Arc::new(AtomicBool::new(false)));
+        {
+            let mut lifecycle = inner.recording_lifecycle.lock();
+            assert!(lifecycle.begin_candidate(embedded_session_id));
+            assert!(lifecycle.promote_candidate_to_owner(embedded_session_id, owner));
+        }
+
+        let capture = LocalDictationCapture::new(Arc::new(CompanionDictationAsr::new(crate::asr::local::companion_models::CompanionModel::Paraformer)));
+        let speech = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::Speech,
+            analyzed_through_ms: 2_000,
+            analyzed_through_samples: 32_000,
+            last_detected_speech_end_ms: Some(2_000),
+            revision: 1,
+            activity_epoch: 1,
+            ..Default::default()
+        };
+        let mut observation = LocalVadStopObservation::new(speech, Instant::now());
+        capture.audio.lock().captured_samples = 5_020 * 16;
+        let quiet = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::NonSpeech,
+            analyzed_through_ms: 5_000,
+            analyzed_through_samples: 80_000,
+            revision: 2,
+            ..speech
+        };
+        *capture.evidence.lock() = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::PendingSpeech,
+            ..quiet
+        };
+        assert!(!request_local_embedded_quiet_stop(inner, owner, &capture, &mut observation)
+            .await
+            .unwrap());
+        *capture.evidence.lock() = LocalSpeechEvidence { revision: 3, ..quiet };
+        assert!(!request_local_embedded_quiet_stop(inner, owner, &capture, &mut observation)
+            .await
+            .unwrap());
+        capture.audio.lock().captured_samples = 8_020 * 16;
+        *capture.evidence.lock() = LocalSpeechEvidence {
+            analyzed_through_ms: 8_000,
+            analyzed_through_samples: 128_000,
+            revision: 4,
+            ..quiet
+        };
+        assert!(!request_local_embedded_quiet_stop(inner, SessionId::new_v4(), &capture, &mut observation)
+            .await
+            .unwrap());
+        assert!(request_local_embedded_quiet_stop(inner, owner, &capture, &mut observation)
+            .await
+            .unwrap());
+        assert!(!request_local_embedded_quiet_stop(inner, owner, &capture, &mut observation)
+            .await
+            .unwrap());
+        assert_eq!(inner.state.lock().phase, SessionPhase::Listening);
     }
 }

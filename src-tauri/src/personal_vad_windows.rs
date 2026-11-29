@@ -109,12 +109,16 @@ fn initialize_runtime() -> Result<(), String> {
     Ok(())
 }
 
+// Do not retain the enrollment encoder between captures. The optional local
+// tail worker also shares this lane with explicit enrollment.
+static REFERENCE_GENERATION: Mutex<()> = Mutex::new(());
+
 fn encode_reference(pcm: &[u8]) -> Result<Vec<f32>, String> {
-        // Keep transient generation serialized as the old shared runtime did,
-        // without retaining an encoder or blocking streaming detector calls.
-        static GENERATION: once_cell::sync::Lazy<Mutex<()>> =
-            once_cell::sync::Lazy::new(|| Mutex::new(()));
-        let _generation = GENERATION.lock();
+    let _generation = REFERENCE_GENERATION.lock();
+    encode_reference_pcm(pcm)
+}
+
+fn encode_reference_pcm(pcm: &[u8]) -> Result<Vec<f32>, String> {
         let (frames, values) = crate::speaker_identity_eres::fbank(pcm)?;
         initialize_runtime()?;
         // The caller retains the 192 values, not a native model or borrowed
@@ -143,6 +147,52 @@ fn encode_reference(pcm: &[u8]) -> Result<Vec<f32>, String> {
             .iter()
             .map(|v| (*v as f64 / norm) as f32)
             .collect())
+}
+
+/// One independently scored, session-owned tail. This never warms the shared
+/// streaming detector or leaves a model resident after the optional review.
+pub(crate) struct LocalTailPresence {
+    reference: Vec<f32>,
+    runtime: Runtime,
+}
+
+impl LocalTailPresence {
+    pub(crate) const WINDOW_CHUNKS: usize = 10;
+
+    pub(crate) fn prepare(pcm: &[u8], cancelled: &AtomicBool) -> Option<Self> {
+        let reference = {
+            let _generation = REFERENCE_GENERATION.try_lock()?;
+            if cancelled.load(Ordering::Acquire) { return None; }
+            encode_reference_pcm(pcm).ok()?
+        };
+        if cancelled.load(Ordering::Acquire) { return None; }
+        Some(Self { reference, runtime: Runtime::load().ok()? })
+    }
+
+    /// Compare the same physical chunks in two different context windows.
+    /// The partly committed first chunk supplies context and cannot advance
+    /// the audio endpoint. Digital silence cannot corroborate a positive.
+    pub(crate) fn last_common_chunk(
+        mut self, pcm: &mut [u8], committed_bytes: usize, cancelled: &AtomicBool,
+    ) -> Option<usize> {
+        if pcm.len() != (Self::WINDOW_CHUNKS + 1) * CHUNK_BYTES
+            || committed_bytes >= CHUNK_BYTES || cancelled.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        pcm[..committed_bytes].fill(0);
+        let first = self.runtime.probabilities(&self.reference, &pcm[..Self::WINDOW_CHUNKS * CHUNK_BYTES]).ok()?;
+        if cancelled.load(Ordering::Acquire) { return None; }
+        let shifted = self.runtime.probabilities(&self.reference, &pcm[CHUNK_BYTES..]).ok()?;
+        first.iter().skip(1).zip(&shifted).enumerate()
+            .filter(|(index, (a, b))| {
+                if a.min(**b) < OWNER_ACTIVITY_MIN_PROBABILITY { return false; }
+                let start = (index + 1) * CHUNK_BYTES;
+                pcm[start..start + CHUNK_BYTES].iter().any(|byte| *byte != 0)
+            })
+            .map(|(index, _)| (index + 2) * CHUNK_BYTES)
+            .last()
+    }
 }
 
 impl Runtime {

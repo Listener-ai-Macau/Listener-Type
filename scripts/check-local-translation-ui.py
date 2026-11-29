@@ -4,7 +4,14 @@ No native inference, download, cloud, hardware or owner desktop is exercised.
 import argparse,datetime,json,re
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True);p.add_argument('--screenshot',type=Path);p.add_argument('--expected-build');a=p.parse_args();checks=[]
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True);p.add_argument('--screenshot',type=Path);p.add_argument('--expected-build');p.add_argument('--language-catalog-only',action='store_true');a=p.parse_args();checks=[]
+
+def report_success():
+ r={'at':datetime.datetime.now().astimezone().isoformat(),'scope':__doc__,'passed':True,'checks':checks}
+ a.report.parent.mkdir(exist_ok=True,parents=True)
+ a.report.write_text(json.dumps(r,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
+ print(json.dumps(r,ensure_ascii=False))
+
 with sync_playwright() as pw:
  browser=pw.chromium.launch(headless=True,channel='msedge',args=['--disable-gpu'])
  try:
@@ -51,6 +58,19 @@ with sync_playwright() as pw:
   def open_trial():
    page.get_by_role('button',name='Open text workspace',exact=True).click();expect(page.locator('.ol-style-trial-input')).to_be_visible()
   def close_trial():page.locator('dialog[open]').get_by_role('button',name='Close',exact=True).first.click()
+  if a.language_catalog_only:
+   page.evaluate("window.__offlineStatus.pairs.push({source:'yue',target:'en',downloadBytes:1000000,ready:false})")
+   page.get_by_role('button',name='Chinese ↔ English on this PC',exact=True).click()
+   source=page.get_by_role('combobox',name='Original language',exact=True)
+   source.select_option('yue')
+   expect(source).to_have_value('yue')
+   assert calls('prepare_local_translation')==[] and calls('try_local_translation_text')==[] and calls('try_translation_text')==[]
+   page.locator('[data-local-translation-setup]').get_by_role('button',name=re.compile('Download offline components')).click()
+   page.wait_for_function('window.__preparePending!==null')
+   assert calls('prepare_local_translation')[-1]['args']=={'sourceLanguage':'yue','targetLanguage':'en','quality':'standard'}
+   checks.append('A newly advertised offline language is selectable and uses the configured pair only after explicit preparation')
+   report_success()
+   raise SystemExit(0)
   page.get_by_role('button',name='Chinese ↔ English on this PC',exact=True).click()
   expect(page.get_by_role('combobox',name='What would you like to do?',exact=True)).to_have_value('translate')
   expect(page.get_by_role('combobox',name='Translation method',exact=True)).to_have_value('local')
@@ -308,5 +328,4 @@ with sync_playwright() as pw:
   a.report.write_text(json.dumps({'at':datetime.datetime.now().astimezone().isoformat(),'passed':False,'error':str(error),'checksCompleted':checks,'viewport':page.viewport_size,'layout':page.evaluate("Array.from(document.querySelectorAll('dialog[open],.ol-style-trial-options-panel,.ol-style-trial-result-editor,.ol-style-trial-primary-actions')).map(e=>({tag:e.tagName,classes:e.className,rect:e.getBoundingClientRect().toJSON()}))")},ensure_ascii=False,indent=2)+'\n',encoding='utf8')
   raise
  finally:browser.close()
-r={'at':datetime.datetime.now().astimezone().isoformat(),'scope':__doc__,'passed':True,'checks':checks}
-a.report.parent.mkdir(exist_ok=True,parents=True);a.report.write_text(json.dumps(r,ensure_ascii=False,indent=2)+'\n',encoding='utf8');print(json.dumps(r,ensure_ascii=False))
+report_success()

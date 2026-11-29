@@ -2370,13 +2370,14 @@ fn type_heartbeat_poll_decision(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BackgroundTypeControlKind {
     Heartbeat,
+    HeartbeatRecheck,
     LosslessRecovery,
 }
 
 impl BackgroundTypeControlKind {
     fn command(self) -> &'static [u8] {
         match self {
-            Self::Heartbeat => b"TYPE:HB\n",
+            Self::Heartbeat | Self::HeartbeatRecheck => b"TYPE:HB\n",
             Self::LosslessRecovery => b"TYPE:AUDIO:LOSSLESS_RICE:3\n",
         }
     }
@@ -2384,6 +2385,7 @@ impl BackgroundTypeControlKind {
     fn label(self) -> &'static str {
         match self {
             Self::Heartbeat => "Type heartbeat",
+            Self::HeartbeatRecheck => "Type heartbeat recheck",
             Self::LosslessRecovery => "Type lossless audio capability recovery",
         }
     }
@@ -2415,7 +2417,11 @@ impl PendingTypeHeartbeat {
                     }),
             ),
             TypeHeartbeatPollDecision::Failed(reason) => {
-                Some(Err(format!("{} {reason}", self.kind.label())))
+                Some(Err(format!(
+                    "{} {reason} (async_status={status:?}, elapsed_ms={})",
+                    self.kind.label(),
+                    self.started_at.elapsed().as_millis(),
+                )))
             }
         }
     }
@@ -5404,7 +5410,7 @@ struct NotifyCleanup {
     session_status_token: Option<EventRegistrationToken>,
     audio_control_registration: Option<ActiveAudioControlRegistration>,
     pending_audio_control: Option<PendingAudioControlWrite>,
-    type_heartbeat_preempted: bool,
+    type_heartbeat_preempted: Option<BackgroundTypeControlKind>,
     type_heartbeat_open: bool,
     pending_type_heartbeat: Option<PendingTypeHeartbeat>,
     lossless_recovery_pending: bool,
@@ -5422,7 +5428,7 @@ impl NotifyCleanup {
             session_status_token: None,
             audio_control_registration: None,
             pending_audio_control: None,
-            type_heartbeat_preempted: false,
+            type_heartbeat_preempted: None,
             type_heartbeat_open: false,
             pending_type_heartbeat: None,
             lossless_recovery_pending: false,
@@ -5491,10 +5497,6 @@ impl NotifyCleanup {
         }
     }
 
-    fn begin_periodic_type_heartbeat(&mut self) -> Result<(), String> {
-        self.begin_background_type_control(BackgroundTypeControlKind::Heartbeat)
-    }
-
     fn begin_background_type_control(&mut self, kind: BackgroundTypeControlKind) -> Result<(), String> {
         if self.pending_type_heartbeat.is_some() {
             return Ok(());
@@ -5504,7 +5506,11 @@ impl NotifyCleanup {
         let operation = start_gatt_write_with_option_async(
             control,
             kind.command(),
-            type_heartbeat_write_option(control, kind.label()),
+            if kind == BackgroundTypeControlKind::HeartbeatRecheck {
+                GattWriteOption::WriteWithResponse
+            } else {
+                type_heartbeat_write_option(control, kind.label())
+            },
             kind.label(),
         )?;
         self.pending_type_heartbeat = Some(PendingTypeHeartbeat {
@@ -5526,7 +5532,9 @@ impl NotifyCleanup {
     fn preempt_background_type_control(&mut self) {
         if let Some(pending) = self.pending_type_heartbeat.take() {
             match pending.kind {
-                BackgroundTypeControlKind::Heartbeat => self.type_heartbeat_preempted = true,
+                BackgroundTypeControlKind::Heartbeat | BackgroundTypeControlKind::HeartbeatRecheck => {
+                    self.type_heartbeat_preempted = Some(pending.kind);
+                }
                 BackgroundTypeControlKind::LosslessRecovery => self.lossless_recovery_pending = true,
             }
             log::info!("[embedded-ble] capture #{}: pending {} preempted by active audio control", self.capture_id, pending.kind.label());
@@ -5718,12 +5726,11 @@ impl NotifyCleanup {
             .map(|pending| pending.deadline_at)
     }
 
-    fn take_type_heartbeat_preempted(&mut self) -> bool {
-        if self.type_heartbeat_preempted && self.pending_audio_control.is_none() {
-            self.type_heartbeat_preempted = false;
-            true
+    fn take_type_heartbeat_preempted(&mut self) -> Option<BackgroundTypeControlKind> {
+        if self.pending_audio_control.is_none() {
+            self.type_heartbeat_preempted.take()
         } else {
-            false
+            None
         }
     }
 

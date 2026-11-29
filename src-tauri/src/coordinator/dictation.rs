@@ -1653,6 +1653,21 @@ async fn request_embedded_ble_recording_stop_from_host_for_session(
     session_id: SessionId,
     reason: &'static str,
 ) -> Result<bool, String> {
+    request_embedded_ble_recording_stop_from_host_with_claim(
+        inner,
+        session_id,
+        reason,
+        || commit_recording_stop(inner, session_id, reason),
+    )
+    .await
+}
+
+async fn request_embedded_ble_recording_stop_from_host_with_claim(
+    inner: &Arc<Inner>,
+    session_id: SessionId,
+    reason: &'static str,
+    claim: impl FnOnce() -> bool,
+) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     if native_microphone_endpoint_owns(inner, session_id) {
         return Ok(false);
@@ -1662,7 +1677,7 @@ async fn request_embedded_ble_recording_stop_from_host_for_session(
     }
     let phase = {
         let state = inner.state.lock();
-        if state.session_id != session_id || state.cancelled {
+        if state.session_id != session_id || state.cancelled || state.computer_microphone {
             return Ok(false);
         }
         state.phase
@@ -1676,7 +1691,7 @@ async fn request_embedded_ble_recording_stop_from_host_for_session(
     // their own. Keeping identity admission and the physical write together
     // prevents the old split-brain state where the app finalized while the
     // device continued recording.
-    if !commit_recording_stop(inner, session_id, reason) {
+    if !claim() {
         return Ok(false);
     }
     // 手动停止不提交预览（尾部音频可能还在路上，见 46bcdda），但可以提前预热
@@ -2381,15 +2396,22 @@ async fn build_embedded_audio_asr_consumer(
         return Ok(None);
     }
     #[cfg(target_os = "windows")]
-    if is_windows_local_asr_provider(active_asr) {
-        let local = Arc::new(CompanionDictationAsr::new());
+    if let Some(model) = crate::asr::local::companion_models::CompanionModel::from_provider(active_asr) {
+        let capture = Arc::new(LocalDictationCapture::new(Arc::new(CompanionDictationAsr::new(model))));
         if !store_asr_for_session(
             inner,
             session_id,
-            ActiveAsr::CompanionParaformer(Arc::clone(&local)),
+            ActiveAsr::CompanionLocal(Arc::clone(&capture)),
         ) { return Ok(None); }
-        let consumer: Arc<dyn crate::recorder::AudioConsumer> = local;
-        return Ok(Some((consumer, None)));
+        if embedded_ble_actor_context_active(inner) {
+            spawn_local_dictation_tasks(
+                inner,
+                session_id,
+                Arc::clone(&capture),
+                DictationInputSource::EmbeddedBle,
+            );
+        }
+        return Ok(Some((capture, None)));
     }
 
     if is_whisper_compatible_provider(active_asr) {
@@ -3230,7 +3252,7 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     let mut pause_early_final_clean = false;
     let mut primary_final_native_words = None;
     #[cfg(target_os = "windows")]
-    let local_microphone_dictation = matches!(&asr, ActiveAsr::CompanionParaformer(_));
+    let local_microphone_dictation = matches!(&asr, ActiveAsr::CompanionLocal(_));
     let raw = match asr {
         ActiveAsr::Volcengine(asr) => {
             debug_assert!(uses_global_timeout);
@@ -3537,7 +3559,7 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
             }
         }
         #[cfg(target_os = "windows")]
-        ActiveAsr::CompanionParaformer(local) => {
+        ActiveAsr::CompanionLocal(local) => {
             debug_assert!(!uses_global_timeout);
             match local
                 .transcribe(local_dictation_transcribe_timeout())
@@ -4389,6 +4411,7 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     // The existing clipboard worker may replace it with the final body only
     // after proving that this session still owns that exact editor range.
     let unresolved_owned_replacement = cfg!(target_os = "windows")
+        && !guarded_local_paste
         && source_supplement.is_none()
         && should_attempt_owned_final_replacement(
             pause_early_final_clean,

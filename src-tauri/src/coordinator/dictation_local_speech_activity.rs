@@ -18,6 +18,8 @@ mod local_speech_vad {
     type LocalSpeechEvidence = crate::asr::volcengine::LocalSpeechEvidence;
     type LocalSpeechActivityState = crate::asr::volcengine::LocalSpeechActivityState;
     type SpeechSignalTimeline = crate::speech_signal_quality::SpeechSignalTimeline;
+    use crate::asr::local::companion_provider::FinalSpeechCoverage;
+    use tokio::sync::oneshot;
 
     const SAMPLE_RATE: u64 = 16_000;
     // The canonical detector keeps its 250 ms confirmation contract.  This
@@ -44,8 +46,17 @@ mod local_speech_vad {
         generation: u64,
     }
 
+    enum VadInput {
+        Pcm(VadJob),
+        Seal {
+            end_samples: u64,
+            generation: u64,
+            reply: oneshot::Sender<FinalSpeechCoverage>,
+        },
+    }
+
     pub(super) struct LocalSpeechActivity {
-        job_tx: Option<Sender<VadJob>>,
+        job_tx: Option<Sender<VadInput>>,
         queued_pcm_bytes: Arc<AtomicUsize>,
         analysis_generation: Arc<AtomicU64>,
         recovering_overrun: bool,
@@ -184,7 +195,7 @@ mod local_speech_vad {
                     self.mark_unknown("worker_channel_missing");
                     return *self.evidence_sink.lock();
                 };
-                if job_tx.send(job).is_err() {
+                if job_tx.send(VadInput::Pcm(job)).is_err() {
                     self.queued_pcm_bytes.fetch_sub(pcm.len(), Ordering::AcqRel);
                     self.mark_unknown("worker_disconnected");
                 } else {
@@ -193,10 +204,46 @@ mod local_speech_vad {
             }
             *self.evidence_sink.lock()
         }
+
+        pub(super) fn seal(&mut self, end_samples: u64) -> Option<oneshot::Receiver<FinalSpeechCoverage>> {
+            let worker = self.job_tx.take()?;
+            if self.permanently_unknown || self.next_input_start_samples != Some(end_samples) {
+                return None;
+            }
+            let (reply, receiver) = oneshot::channel();
+            worker.send(VadInput::Seal {
+                end_samples,
+                generation: self.analysis_generation.load(Ordering::Acquire),
+                reply,
+            }).ok()?;
+            Some(receiver)
+        }
+    }
+
+    fn finish_vad(
+        runtime: &VadRuntime,
+        pending: &[f32],
+        gain: f32,
+        base_samples: u64,
+        end_samples: u64,
+    ) -> Option<u64> {
+        if !pending.is_empty() {
+            let mut frame = [0.0; VAD_WINDOW_SAMPLES];
+            for (target, sample) in frame.iter_mut().zip(pending) {
+                *target = (*sample * gain).clamp(-1.0, 1.0);
+            }
+            runtime.accept(&frame);
+        }
+        let active_at_end = runtime.detected();
+        runtime.flush();
+        let completed_end = runtime.drain_speech_ranges(base_samples).into_iter()
+            .map(|(_, end)| end.min(end_samples))
+            .max();
+        if active_at_end { Some(end_samples) } else { completed_end }
     }
 
     fn run_vad_worker(
-        job_rx: Receiver<VadJob>,
+        job_rx: Receiver<VadInput>,
         evidence_sink: Arc<ParkingMutex<LocalSpeechEvidence>>,
         quality_sink: Arc<ParkingMutex<SpeechSignalTimeline>>,
         invalidated: Arc<AtomicBool>,
@@ -268,6 +315,7 @@ mod local_speech_vad {
         let mut processed_samples = 0_u64;
         let mut pending_samples = Vec::<f32>::new();
         let mut last_speech_end_ms: Option<u64> = None;
+        let mut last_possible_speech_end = None;
         let mut pending_speech_start_ms: Option<u64> = None;
         let mut last_reported_state: Option<LocalSpeechActivityState> = None;
         let mut activity_epoch = 0_u64;
@@ -279,7 +327,33 @@ mod local_speech_vad {
         let mut recent_signal = std::collections::VecDeque::<(f32,f32)>::new();
 
         let mut worker_generation = 0;
-        for job in job_rx {
+        for input in job_rx {
+            let job = match input {
+                VadInput::Pcm(job) => job,
+                VadInput::Seal { end_samples, generation, reply } => {
+                    // This FIFO marker follows the last captured PCM. Only the
+                    // worker can certify coverage, after processing partial frames.
+                    if !invalid
+                        && !invalidated.load(Ordering::Acquire)
+                        && worker_generation == generation
+                        && expected_start_ms == Some(end_samples)
+                    {
+                        if let Some(onset) = pending_runtime.as_ref() {
+                            let pending_end = finish_vad(onset, &pending_samples, native_input_gain,
+                                base_samples, end_samples);
+                            let canonical_end = finish_vad(&runtime, &pending_samples, native_input_gain,
+                                base_samples, end_samples);
+                            let _ = reply.send(FinalSpeechCoverage {
+                                analyzed_from: base_samples,
+                                analyzed_through: end_samples,
+                                last_possible_speech_end: last_possible_speech_end
+                                    .max(pending_end).max(canonical_end),
+                            });
+                        }
+                    }
+                    return;
+                }
+            };
             queued_pcm_bytes.fetch_sub(job.pcm.len(), Ordering::AcqRel);
             if job.generation != analysis_generation.load(Ordering::Acquire) { continue; }
             if worker_generation != job.generation {
@@ -291,6 +365,7 @@ mod local_speech_vad {
                     processed_samples = 0;
                     pending_samples.clear();
                     last_speech_end_ms = None;
+                    last_possible_speech_end = None;
                     pending_speech_start_ms = None;
                     last_reported_state = None;
                     unresolved_speech_start = None;
@@ -350,6 +425,8 @@ mod local_speech_vad {
                     if let Some(end_ms) = completed.iter().map(|(_, end)| end.saturating_mul(1_000) / SAMPLE_RATE).max() {
                         last_speech_end_ms = Some(last_speech_end_ms.map_or(end_ms, |old| old.max(end_ms)));
                     }
+                    last_possible_speech_end = last_possible_speech_end.max(completed.iter()
+                        .map(|(_, end)| *end).max());
                     let analyzed = base_samples.saturating_add(processed_samples);
                     let possible_speech = runtime.detected()
                         || pending_runtime.as_ref().is_some_and(|runtime| runtime.detected());
@@ -374,14 +451,14 @@ mod local_speech_vad {
                         log::warn!("[speaker-verification] continuous speech quality unavailable: late/inconsistent VAD interval analyzed_samples={analyzed}");
                     }
                     drop(quality);
-                    // The fast instance is an onset-only guard.  It must not
-                    // retain completed segments across a long session: its
-                    // queue is diagnostic state, not an alternate endpoint
-                    // source.  Drain and discard its segments after every
-                    // shared frame while keeping its live `detected()` bit
-                    // available for PendingSpeech below.
+                    // Keep only the latest possible end for final decoding so a
+                    // short word cannot be dropped by the 250 ms canonical
+                    // detector. Onset-only evidence still cannot trigger STOP.
                     if let Some(pending_runtime) = pending_runtime.as_ref() {
-                        let _ = pending_runtime.drain_speech_end_ms(base_samples);
+                        last_possible_speech_end = last_possible_speech_end.max(
+                            pending_runtime.drain_speech_ranges(base_samples).into_iter()
+                                .map(|(_, end)| end).max(),
+                        );
                     }
                 }
             } else {

@@ -1,9 +1,16 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use anyhow::Result;
 use parking_lot::Mutex;
+use tokio::sync::oneshot;
 
 use crate::asr::RawTranscript;
+use super::companion_models::CompanionModel;
+
+#[path = "companion_tail_recovery.rs"]
+mod tail_recovery;
+use tail_recovery::LocalTailRecovery;
 
 #[derive(Clone, Default)]
 pub(crate) struct LocalPhrasePrefix {
@@ -26,41 +33,67 @@ pub(crate) fn join_local_phrases(prefix: &str, phrase: &str) -> String {
 }
 
 pub(crate) struct CompanionDictationAsr {
+    pub(crate) model: CompanionModel,
     pub(crate) local_phrase_prefix: tokio::sync::Mutex<LocalPhrasePrefix>,
-    automatic_stop_speech_end_ms: AtomicU64,
     buffer: Mutex<Vec<u8>>,
     cancel_generation: AtomicU64,
-    confirmed_no_speech: AtomicBool,
+    tail_recovery: LocalTailRecovery,
+}
+
+const FINAL_SPEECH_CONTEXT_SAMPLES: u64 = 3_200;
+const FINAL_SPEECH_COVERAGE_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FinalSpeechCoverage {
+    pub(crate) analyzed_from: u64,
+    pub(crate) analyzed_through: u64,
+    pub(crate) last_possible_speech_end: Option<u64>,
+}
+
+impl FinalSpeechCoverage {
+    pub(crate) fn decode_end(self, delivered: u64, captured: u64) -> u64 {
+        // A retired analysis generation or an incomplete seal cannot certify a gap.
+        if self.analyzed_from > delivered || self.analyzed_through != captured {
+            return captured;
+        }
+        match self.last_possible_speech_end {
+            Some(end) if end > delivered => end
+                .saturating_add(FINAL_SPEECH_CONTEXT_SAMPLES)
+                .min(captured),
+            _ => delivered,
+        }
+    }
 }
 
 impl CompanionDictationAsr {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(model: CompanionModel) -> Self {
         Self {
+            model,
             local_phrase_prefix: tokio::sync::Mutex::new(LocalPhrasePrefix::default()),
-            automatic_stop_speech_end_ms: AtomicU64::new(u64::MAX),
             buffer: Mutex::new(Vec::new()),
             cancel_generation: AtomicU64::new(0),
-            confirmed_no_speech: AtomicBool::new(false),
+            tail_recovery: LocalTailRecovery::default(),
         }
     }
 
-    pub async fn transcribe(&self, audio_timeout: std::time::Duration) -> Result<RawTranscript> {
+    pub async fn transcribe(
+        &self,
+        coverage: Option<oneshot::Receiver<FinalSpeechCoverage>>,
+        audio_timeout: std::time::Duration,
+    ) -> Result<RawTranscript> {
         let cancel_generation = self.cancel_generation.load(Ordering::SeqCst);
-        if self.confirmed_no_speech.load(Ordering::Acquire) {
-            let mut pcm = self.buffer.lock();
-            let duration_ms = pcm_duration_ms(&pcm);
-            pcm.clear();
-            return Ok(RawTranscript { text: String::new(), duration_ms });
-        }
-        let pcm = self.buffer.lock().clone();
+        // Finalization owns the accumulated session audio. Transfer it so a
+        // long recording does not need a second full buffer during inference.
+        let pcm = std::mem::take(&mut *self.buffer.lock());
         if pcm.is_empty() {
+            self.tail_recovery.retire();
             return Ok(RawTranscript {
                 text: String::new(),
                 duration_ms: 0,
             });
         }
 
-        let result = self.transcribe_with_local_phrase_prefix(pcm, audio_timeout).await;
+        let result = self.transcribe_with_local_phrase_prefix(pcm, coverage, audio_timeout).await;
         if self.cancel_generation.load(Ordering::SeqCst) != cancel_generation {
             anyhow::bail!("Local transcription cancelled");
         }
@@ -68,31 +101,52 @@ impl CompanionDictationAsr {
         result
     }
 
-    pub(crate) fn mark_automatic_stop_speech_end(&self, last_speech_end: Option<u64>) {
-        if let Some(end_ms) = last_speech_end {
-            self.automatic_stop_speech_end_ms.store(end_ms, Ordering::Release);
-        }
-    }
-
     async fn transcribe_with_local_phrase_prefix(
-        &self, mut pcm: Vec<u8>, audio_timeout: std::time::Duration,
+        &self,
+        mut pcm: Vec<u8>,
+        mut pending_coverage: Option<oneshot::Receiver<FinalSpeechCoverage>>,
+        audio_timeout: std::time::Duration,
     ) -> Result<RawTranscript> {
         // A paste and checkpoint share this lock. The final take either sees
         // both or sees neither, including a STOP arriving mid-dispatch.
         let prefix = self.local_phrase_prefix.lock().await.clone();
-        if prefix.end_ms == 0 {
-            return self.transcribe_final_pcm(pcm, audio_timeout).await;
-        }
         let duration_ms = pcm_duration_ms(&pcm);
-        let last_speech = self.automatic_stop_speech_end_ms.load(Ordering::Acquire);
-        let text = if last_speech <= prefix.end_ms || prefix.end_ms >= duration_ms {
-            prefix.raw_text
-        } else {
-            let tail = pcm.split_off(prefix.end_ms as usize * 32);
-            let result = self.transcribe_final_pcm(tail, audio_timeout).await?;
-            join_local_phrases(&prefix.raw_text, &result.text)
+        let captured = pcm.len() as u64 / 2;
+        let delivered = prefix.end_ms.saturating_mul(16).min(captured);
+        // A cold or busy VAD can finish after the grace period. Start ASR on
+        // time, but keep the receipt so we can use a completed seal at delivery.
+        let coverage = match pending_coverage.as_mut() {
+            Some(receiver) => match tokio::time::timeout(FINAL_SPEECH_COVERAGE_GRACE, receiver).await {
+                Ok(result) => {
+                    pending_coverage = None;
+                    result.ok()
+                }
+                Err(_) => None,
+            },
+            None => None,
         };
-        Ok(RawTranscript { text, duration_ms })
+        let end = coverage.map_or(captured, |coverage| coverage.decode_end(delivered, captured));
+        log::info!(
+            "[local-dictation] final audio captured_ms={} delivered_ms={} decode_ms={} vad_sealed={}",
+            captured / 16, delivered / 16, (end - delivered) / 16, coverage.is_some(),
+        );
+        if delivered == end {
+            let text = if let Some(tail) = self.tail_recovery.finish_if_ready(delivered, captured) {
+                log::info!("[local-dictation] reviewed local tail available boundary_ms={}", delivered / 16);
+                join_local_phrases(&prefix.raw_text, &tail)
+            } else {
+                prefix.raw_text
+            };
+            return Ok(RawTranscript { text, duration_ms });
+        }
+        self.tail_recovery.retire();
+        pcm.truncate((end * 2) as usize);
+        if delivered != 0 {
+            pcm = pcm.split_off((delivered * 2) as usize);
+        }
+        let tail = pcm;
+        let result = self.transcribe_final_pcm(tail, audio_timeout).await;
+        finish_local_tail(prefix, duration_ms, captured, result, pending_coverage)
     }
 
     async fn transcribe_final_pcm(
@@ -101,7 +155,7 @@ impl CompanionDictationAsr {
         audio_timeout: std::time::Duration,
     ) -> Result<RawTranscript> {
         let duration_ms = pcm_duration_ms(&pcm);
-        let text = super::companion_paraformer::transcribe(pcm.into(), audio_timeout)
+        let text = super::companion_models::transcribe(self.model, pcm.into(), audio_timeout)
             .await
             .map_err(anyhow::Error::msg)?;
         Ok(RawTranscript { text: text.trim().to_owned(), duration_ms })
@@ -115,14 +169,57 @@ impl CompanionDictationAsr {
         buffer[start..end].to_vec()
     }
 
-    pub(crate) fn mark_confirmed_no_speech(&self) {
-        self.confirmed_no_speech.store(true, Ordering::Release);
+    pub(crate) fn initial_pcm(&self, bytes: usize) -> Option<Vec<u8>> {
+        self.buffer.lock().get(..bytes).map(<[u8]>::to_vec)
+    }
+
+    fn audio_samples(&self, start: usize, end: usize) -> Option<Vec<u8>> {
+        self.buffer.lock().get(start.checked_mul(2)?..end.checked_mul(2)?).map(<[u8]>::to_vec)
+    }
+
+    pub(crate) fn watch_tail_receipt(
+        self: &Arc<Self>,
+        start_ms: u64,
+        end_ms: u64,
+        committed_text: &str,
+        activity: Arc<Mutex<crate::asr::volcengine::LocalSpeechEvidence>>,
+        receipt: Option<crate::insertion::PasteReceiptHandle>,
+    ) {
+        if self.model == CompanionModel::Paraformer {
+            if let Some(receipt) = receipt {
+                self.tail_recovery.start(self, start_ms, end_ms, committed_text, activity, receipt);
+                return;
+            }
+        }
+        self.tail_recovery.retire();
     }
 
     pub fn cancel(&self) {
         self.cancel_generation.fetch_add(1, Ordering::SeqCst);
+        self.tail_recovery.retire();
         self.buffer.lock().clear();
     }
+}
+
+fn finish_local_tail(
+    prefix: LocalPhrasePrefix,
+    duration_ms: u64,
+    captured: u64,
+    decoded: Result<RawTranscript>,
+    pending_coverage: Option<oneshot::Receiver<FinalSpeechCoverage>>,
+) -> Result<RawTranscript> {
+    let late_coverage = pending_coverage.and_then(|mut receipt| receipt.try_recv().ok());
+    if prefix.end_ms == 0 && late_coverage.is_some_and(|coverage| coverage.decode_end(0, captured) == 0) {
+        // Use a late receipt only for complete recordings with no evidence
+        // of speech. A faint suffix after confirmed speech keeps its decode.
+        log::info!(
+            "[local-dictation] late VAD seal certified a capture without speech captured_ms={}",
+            captured / 16,
+        );
+        return Ok(RawTranscript { text: prefix.raw_text, duration_ms });
+    }
+    let text = join_local_phrases(&prefix.raw_text, &decoded?.text);
+    Ok(RawTranscript { text, duration_ms })
 }
 
 impl crate::recorder::AudioConsumer for CompanionDictationAsr {
@@ -133,4 +230,82 @@ impl crate::recorder::AudioConsumer for CompanionDictationAsr {
 
 fn pcm_duration_ms(pcm: &[u8]) -> u64 {
     (pcm.len() as u64 / 2) * 1000 / 16_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FinalSpeechCoverage;
+
+    #[test]
+    fn late_final_coverage_preserves_committed_words_and_rejects_only_certified_quiet() {
+        use super::{finish_local_tail, LocalPhrasePrefix, RawTranscript};
+        use tokio::sync::oneshot;
+
+        let run = |prefix: LocalPhrasePrefix, receipt: Option<FinalSpeechCoverage>| {
+            let (sender, receiver) = oneshot::channel();
+            if let Some(coverage) = receipt {
+                sender.send(coverage).unwrap();
+            }
+            finish_local_tail(
+                prefix,
+                3_000,
+                48_000,
+                Ok(RawTranscript { text: "I.".into(), duration_ms: 1_000 }),
+                Some(receiver),
+            ).unwrap().text
+        };
+        let quiet = FinalSpeechCoverage {
+            analyzed_from: 0,
+            analyzed_through: 48_000,
+            last_possible_speech_end: None,
+        };
+        assert_eq!(run(LocalPhrasePrefix::default(), Some(quiet)), "");
+        assert_eq!(run(LocalPhrasePrefix::default(), Some(FinalSpeechCoverage {
+            last_possible_speech_end: Some(46_000), ..quiet
+        })), "I.");
+        assert_eq!(run(LocalPhrasePrefix::default(), Some(FinalSpeechCoverage {
+            analyzed_from: 32_512, ..quiet
+        })), "I.");
+        assert_eq!(run(LocalPhrasePrefix::default(), None), "I.");
+        assert_eq!(run(
+            LocalPhrasePrefix { end_ms: 2_000, raw_text: "已写入正文。".into() },
+            Some(FinalSpeechCoverage { last_possible_speech_end: Some(31_000), ..quiet }),
+        ), "已写入正文。I.");
+    }
+
+    #[test]
+    fn final_audio_requires_coverage_of_the_unwritten_suffix() {
+        let evidence = FinalSpeechCoverage {
+            analyzed_from: 0,
+            analyzed_through: 80_000,
+            last_possible_speech_end: Some(28_800),
+        };
+        assert_eq!(evidence.decode_end(32_000, 80_000), 32_000);
+        assert_eq!(evidence.decode_end(32_000, 80_320), 80_320);
+        assert_eq!(evidence.decode_end(24_000, 80_000), 32_000);
+
+        let recovered = FinalSpeechCoverage {
+            analyzed_from: 40_000,
+            last_possible_speech_end: None,
+            ..evidence
+        };
+        assert_eq!(recovered.decode_end(0, 80_000), 80_000);
+        assert_eq!(recovered.decode_end(40_000, 80_000), 40_000);
+    }
+
+    #[test]
+    fn final_audio_keeps_late_speech_and_its_model_context() {
+        let evidence = FinalSpeechCoverage {
+            analyzed_from: 0,
+            analyzed_through: 90_000,
+            last_possible_speech_end: Some(70_000),
+        };
+        assert_eq!(evidence.decode_end(32_000, 90_000), 73_200);
+        assert_eq!(evidence.decode_end(0, 90_000), 73_200);
+        let at_the_end = FinalSpeechCoverage {
+            last_possible_speech_end: Some(89_700),
+            ..evidence
+        };
+        assert_eq!(at_the_end.decode_end(32_000, 90_000), 90_000);
+    }
 }

@@ -156,7 +156,7 @@ enum Command {
     Retain(ClipboardTicket, String, bool, Sender<RetentionResult>),
     RetainRecording(ClipboardTicket, uuid::Uuid, String, bool, Sender<RetentionResult>),
     PublishRecording(ClipboardTicket, uuid::Uuid, String, bool, Sender<RetentionResult>),
-    Revisable(String, PasteShortcut, SessionPasteScope, Option<RevisableDispatchGuard>, Sender<PasteResult>),
+    Revisable(String, PasteShortcut, SessionPasteScope, Sender<PasteResult>),
     GuardedLocalAppend(String, PasteShortcut, SessionPasteScope, RevisableDispatchGuard, Sender<PasteResult>),
 }
 
@@ -384,22 +384,16 @@ pub(crate) fn paste_scoped_with_receipt(text: &str, restore: bool, shortcut: Pas
 /// select precisely this session's range, including on the first dispatch.
 pub(crate) fn revisable_session_with_receipt(text: &str, shortcut: PasteShortcut,
     scope: SessionPasteScope) -> PasteSubmission {
-    request_revisable_paste(text, shortcut, scope, None)
+    let (reply, result) = mpsc::channel();
+    if WORKER.send(Command::Revisable(text.into(), shortcut, scope, reply)).is_err() {
+        return PasteSubmission { status: InsertStatus::Failed, receipt: None,
+            range_permission: SessionRangePermission::Revoked };
+    }
+    result.recv().map(|result| PasteSubmission { status: result.status, receipt: result.receipt,
+        range_permission: result.range_permission })
+        .unwrap_or(PasteSubmission { status: InsertStatus::Failed, receipt: None,
+            range_permission: SessionRangePermission::Revoked })
 }
-
-#[cfg(target_os = "windows")]
-pub(crate) fn guarded_revisable_session_with_receipt(
-    text: &str,
-    shortcut: PasteShortcut,
-    scope: SessionPasteScope,
-    origin: ClipboardTicket,
-    current: impl Fn() -> bool + Send + 'static,
-) -> PasteSubmission {
-    request_revisable_paste(text, shortcut, scope, Some(RevisableDispatchGuard {
-        current: Box::new(current), origin,
-    }))
-}
-
 #[cfg(target_os = "windows")]
 pub(crate) fn guarded_local_append_with_receipt(
     text: &str,
@@ -420,22 +414,6 @@ pub(crate) fn guarded_local_append_with_receipt(
         range_permission: SessionRangePermission::Revoked })
 }
 
-fn request_revisable_paste(
-    text: &str,
-    shortcut: PasteShortcut,
-    scope: SessionPasteScope,
-    guard: Option<RevisableDispatchGuard>,
-) -> PasteSubmission {
-    let (reply, result) = mpsc::channel();
-    if WORKER.send(Command::Revisable(text.into(), shortcut, scope, guard, reply)).is_err() {
-        return PasteSubmission { status: InsertStatus::Failed, receipt: None,
-            range_permission: SessionRangePermission::Revoked };
-    }
-    result.recv().map(|result| PasteSubmission { status: result.status, receipt: result.receipt,
-        range_permission: result.range_permission })
-        .unwrap_or(PasteSubmission { status: InsertStatus::Failed, receipt: None,
-            range_permission: SessionRangePermission::Revoked })
-}
 
 pub(crate) fn paste_terminal_suffix(expected: &str, suffix: &str, restore: bool, shortcut: PasteShortcut,
     scope: Option<SessionPasteScope>) -> Result<InsertStatus, TerminalAppendDecision>
@@ -499,7 +477,6 @@ pub(crate) fn publish_recording(origin: ClipboardTicket, session: uuid::Uuid,
 }
 
 const PASTE_RECEIPT_OBSERVATION_BUDGET: Duration = Duration::from_secs(5);
-const INITIAL_LOCAL_DRAFT_RESET_WINDOW: Duration = Duration::from_millis(500);
 
 struct PasteReceipt {
     ticket: u64,
@@ -518,8 +495,7 @@ struct PasteReceipt {
     observed_document: Option<String>,
     expected_session_document: Option<String>,
     strict_session_edit: bool,
-    first_guarded_local_draft: bool,
-    staged_selection: bool,
+    staged_selection: Option<String>,
     dispatch_session: Option<uuid::Uuid>,
     dispatched: bool,
     #[cfg(target_os = "windows")]
@@ -617,6 +593,37 @@ impl PasteReceipt {
         }
     }
 
+    fn continuation_rejection(
+        &self,
+        scope: &SessionPasteScope,
+        reader: Option<&crate::selection::PasteReader>,
+        before: Option<(&str, &str)>,
+        allow_caret_continuation: bool,
+    ) -> Option<&'static str> {
+        let same_target = self.reader.as_ref().zip(reader)
+            .and_then(|(old, new)| old.same_target_observation(new).ok());
+        let owned = self.session_body.as_ref().map(|(id, body)| (*id, body.as_str()));
+
+        #[cfg(target_os = "windows")]
+        if same_target == Some(true) && allow_caret_continuation
+            && self.observation.proof == Some(PasteReceiptProof::CaretEdit)
+            && owned == Some((scope.session_id, scope.previous_body.as_str()))
+            && self.append_caret.as_ref().zip(reader)
+                .is_some_and(|(caret, reader)| reader.append_caret_matches(caret))
+        {
+            return None;
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = allow_caret_continuation;
+
+        let caret_end = reader.filter(|_| same_target == Some(true))
+            .and_then(|reader| reader.caret_at_end().ok());
+        session_range_rejection(
+            owned, self.observation.consumed, self.observed_document.as_deref(),
+            scope.session_id, &scope.previous_body, before, same_target, caret_end,
+        )
+    }
+
     fn observe_session_document(&mut self, after: &str, caret_at_end: Option<bool>) {
         let exact_document = self.observation.consumed && self.session_body.as_ref().is_some_and(|(_, body)|
             session_document_proves_range(self.expected_session_document.as_deref(), body,
@@ -630,29 +637,6 @@ impl PasteReceipt {
             self.session_body = None;
             self.observed_document = None;
         }
-    }
-
-    fn initial_draft_is_current_after_reset(&self, before: &str, after: &str) -> bool {
-        if !self.first_guarded_local_draft
-            || self.dispatched_at.elapsed() > INITIAL_LOCAL_DRAFT_RESET_WINDOW
-            || self.observation.proof != Some(PasteReceiptProof::WholePayloadDocument)
-            || before.trim_end_matches(['\r', '\n']) == after.trim_end_matches(['\r', '\n'])
-        {
-            return false;
-        }
-        let Some(reader) = self.reader.as_ref() else { return false; };
-        // The first local draft can arrive just as an editor clears the
-        // previous message. A payload-shaped document by itself is not a
-        // revision permit. Re-acquire only this complete visible draft using
-        // two native views of the same focused editor and the live paste lease.
-        if reader.revisable_document_agrees(after).ok() != Some(true)
-            || reader.caret_at_end().ok() != Some(true)
-            || !reader.before().ok().is_some_and(|(document, selection)|
-                document == after && selection.is_empty())
-        {
-            return false;
-        }
-        still_owns_transport(self.ticket, *OWNER.lock(), self.revision, clipboard_revision())
     }
 
     fn observe(&mut self) {
@@ -687,14 +671,8 @@ impl PasteReceipt {
                 if self.strict_session_edit && !self.session_body.as_ref().is_some_and(|(_, body)|
                     session_document_proves_range(self.expected_session_document.as_deref(), body,
                         &self.payload, self.observation.proof, &after, true)) {
-                    if first_changed_read && self.initial_draft_is_current_after_reset(before, &after) {
-                        self.expected_session_document = Some(after.clone());
-                        log::info!("[insertion] local initial draft reacquired after editor reset ticket={} chars={}",
-                            self.ticket, after.chars().count());
-                    } else {
-                        self.observation.consumed = false;
-                        self.observation.proof = None;
-                    }
+                    self.observation.consumed = false;
+                    self.observation.proof = None;
                 }
                 #[cfg(target_os = "windows")]
                 let caret_receipt = if !self.strict_session_edit && !value_receipt
@@ -820,8 +798,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 explicit_target = Some(guard);
                 (Some(Command::Paste(text, false, shortcut, None, None, reply)), false)
             }
-            Some(Command::Revisable(text, shortcut, scope, guard, reply)) => {
-                revisable_guard = guard;
+            Some(Command::Revisable(text, shortcut, scope, reply)) => {
                 (Some(Command::Paste(text, false, shortcut, None, Some(scope), reply)), true)
             }
             Some(Command::GuardedLocalAppend(text, shortcut, scope, guard, reply)) => {
@@ -898,8 +875,13 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 let capture_started = Instant::now();
                 let (captured_reader, mut focus) = capture();
                 if !paste_dispatch_allowed(focus) {
-                    log::info!("[insertion] paste deferred: focused target is a non-editor payload_chars={} capture_ms={}",
-                        text.chars().count(), capture_started.elapsed().as_millis());
+                    if scope.as_ref().is_some_and(|scope| scope.require_owned_append) {
+                        log::info!("[insertion] local append deferred session_id={:?} terminal=true reason=focus_not_editable remaining_chars={}",
+                            scope.as_ref().map(|scope| scope.session_id), text.chars().count());
+                    } else {
+                        log::info!("[insertion] paste deferred: focused target is a non-editor payload_chars={} capture_ms={}",
+                            text.chars().count(), capture_started.elapsed().as_millis());
+                    }
                     // No write, shortcut, owner generation, or source commit.
                     // Keep an older paste lease intact until its own receipt.
                     let _ = reply.send(PasteResult { status: InsertStatus::DeferredNoTarget,
@@ -922,8 +904,9 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 // Observe a prior dispatch before advancing the chain. Native
                 // object identity, exact document, empty selection and end
                 // caret all have to agree; matching text alone is not ownership.
-                if paste_receipt.as_ref().is_some_and(|prior|
-                    !still_owns_transport(prior.ticket, *OWNER.lock(), prior.revision, clipboard_revision())) {
+                let clipboard_changed = paste_receipt.as_ref().is_some_and(|prior|
+                    !still_owns_transport(prior.ticket, *OWNER.lock(), prior.revision, clipboard_revision()));
+                if clipboard_changed {
                     paste_receipt = None;
                 }
                 if let Some(prior) = paste_receipt.as_mut() { prior.observe(); }
@@ -947,48 +930,59 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 let mut value_before = if !revisable && before.as_ref().is_some_and(|(_, selected)| selected.is_empty()) {
                     reader.as_ref().and_then(|reader| reader.paste_value().ok())
                 } else { None };
+                let edit = scope.as_ref().filter(|scope| revisable && scope.replace)
+                    .map(|scope| revisable_suffix_edit(&scope.previous_body, &text));
+                let replacement = scope.as_ref().filter(|scope| scope.replace).map(|scope| {
+                    edit.map_or(scope.previous_body.as_str(), |(previous, _)| previous)
+                }).filter(|previous| !previous.is_empty());
+                let payload = edit.map_or(text.as_str(), |(_, desired)| desired);
                 let staged = revisable && scope.as_ref().zip(paste_receipt.as_ref()).is_some_and(|(scope, prior)| {
-                    prior.staged_selection && prior.observation.consumed
+                    replacement.is_some() && prior.staged_selection.as_deref() == replacement && prior.observation.consumed
                         && prior.session_body.as_ref().is_some_and(|(id, body)| *id == scope.session_id && body == &scope.previous_body)
                         && prior.reader.as_ref().zip(reader.as_ref()).is_some_and(|(old,new)|
                             old.same_target_observation(new).ok() == Some(true))
                         && before.as_ref().is_some_and(|(doc, selected)|
-                            prior.observed_document.as_ref() == Some(doc) && selected == &scope.previous_body)
+                            prior.observed_document.as_ref() == Some(doc) && Some(selected.as_str()) == replacement)
                 });
                 let local_append = revisable_guard.is_some() && !revisable;
                 let guarded_tail = scope.as_ref().is_some_and(|scope| scope.require_owned_append);
                 let guarded_append = local_append || guarded_tail;
-                let chain = staged || scope.as_ref().is_some_and(|scope| {
-                    scope.previous_body.is_empty() && !scope.replace && !guarded_tail
-                        || paste_receipt.as_ref().is_some_and(|prior| {
-                        let same_target = prior.reader.as_ref().zip(reader.as_ref())
-                            .is_some_and(|(old, new)| old.same_target(new));
-                        #[cfg(target_os = "windows")]
-                        if same_target && guarded_append && !scope.replace && !scope.previous_body.is_empty()
-                            && !text.contains(['\r', '\n'])
-                            && prior.observation.proof == Some(PasteReceiptProof::CaretEdit)
-                            && prior.session_body.as_ref().is_some_and(|(session, body)|
-                                *session == scope.session_id && body == &scope.previous_body)
-                            && prior.append_caret.as_ref().zip(reader.as_ref())
-                                .is_some_and(|(caret, reader)| reader.append_caret_matches(caret))
-                        {
-                            return true;
+                let chain_rejection = match (scope.as_ref(), paste_receipt.as_ref()) {
+                    _ if staged => None,
+                    (Some(scope), _) if scope.previous_body.is_empty() && !scope.replace && !guarded_tail => None,
+                    (Some(scope), Some(prior)) => prior.continuation_rejection(
+                        scope,
+                        reader.as_ref(),
+                        before.as_ref().map(|(doc, selected)| (doc.as_str(), selected.as_str())),
+                        guarded_append && !scope.replace && !scope.previous_body.is_empty()
+                            && !text.contains(['\r', '\n']),
+                    ),
+                    (Some(_), None) if clipboard_changed => Some("clipboard_changed"),
+                    (Some(_), None) => Some("missing_receipt"),
+                    (None, _) => Some("missing_session"),
+                };
+                let chain = chain_rejection.is_none();
+                if guarded_append {
+                    use crate::selection::FocusedInputState::Editable;
+                    let reason = if focus != Editable {
+                        Some("focus_not_editable")
+                    } else if chain_rejection.is_some() {
+                        chain_rejection
+                    } else if !before.as_ref().is_some_and(|(_, selected)| selected.is_empty()) {
+                        Some("selection_unavailable_or_active")
+                    } else {
+                        match reader.as_ref().and_then(|reader| reader.current_observation().ok()) {
+                            Some(true) => None,
+                            Some(false) => Some("focus_changed"),
+                            None => Some("focus_unavailable"),
                         }
-                        session_range_owned(prior.session_body.as_ref().map(|(id, body)| (*id, body.as_str())),
-                            prior.observation.consumed, prior.observed_document.as_deref(),
-                            scope.session_id, &scope.previous_body,
-                            before.as_ref().map(|(doc, selected)| (doc.as_str(), selected.as_str())),
-                            same_target, reader.as_ref().and_then(|r| r.caret_at_end().ok()))
-                    })
-                });
-                if guarded_append && (focus != crate::selection::FocusedInputState::Editable
-                    || !chain
-                    || !before.as_ref().is_some_and(|(_, selection)| selection.is_empty())
-                    || reader.as_ref().and_then(|r| r.current_observation().ok()) != Some(true))
-                {
-                    log::info!("[insertion] local phrase deferred: chain={chain} focus={focus:?} terminal={guarded_tail}");
-                    let _ = reply.send(rejected());
-                    continue;
+                    };
+                    if let Some(reason) = reason {
+                        log::info!("[insertion] local append deferred session_id={:?} terminal={guarded_tail} reason={reason} remaining_chars={}",
+                            scope.as_ref().map(|scope| scope.session_id), text.chars().count());
+                        let _ = reply.send(rejected());
+                        continue;
+                    }
                 }
                 #[cfg(target_os = "windows")]
                 if guarded_append && before.as_ref().is_some_and(|(document, _)| {
@@ -1057,17 +1051,19 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     let _ = reply.send(rejected());
                     continue;
                 }
-                if let Some(scope) = scope.as_ref().filter(|s| s.replace) {
+                if let Some(previous) = replacement {
                     // A failed revision has no append/Unicode fallback. Those
                     // would duplicate the body instead of supplementing it.
                     if revisable && chain {
-                        if let Some(prior) = paste_receipt.as_mut() { prior.staged_selection = true; }
+                        if let Some(prior) = paste_receipt.as_mut() {
+                            prior.staged_selection = Some(previous.to_owned());
+                        }
                     }
                     let selected = staged || chain && focus == crate::selection::FocusedInputState::Editable
                         && reader.as_ref().zip(before.as_ref()).is_some_and(|(r, (doc, _))|
-                            r.select_owned_suffix(doc, &scope.previous_body).is_ok());
+                            r.select_owned_suffix(doc, previous).is_ok());
                     if !selected {
-                        log::info!("[insertion] final supplement deferred: session editor ownership changed session_id={}", scope.session_id);
+                        log::info!("[insertion] final supplement deferred: session editor ownership changed session_id={:?}", scope.as_ref().map(|s| s.session_id));
                         let _ = reply.send(PasteResult { status: InsertStatus::DeferredNoTarget,
                             terminal_decision: None, receipt: None, range_permission: if revisable {
                                 SessionRangePermission::Unobserved } else { range_permission } });
@@ -1075,7 +1071,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     }
                     before = reader.as_ref().and_then(|r| r.before().ok());
                     let current = reader.as_ref().and_then(|r| r.current_observation().ok());
-                    let unchanged = before.as_ref().map(|(doc, selected)| selected == &scope.previous_body
+                    let unchanged = before.as_ref().map(|(doc, selected)| selected == previous
                         && paste_receipt.as_ref().and_then(|p| p.observed_document.as_ref()) == Some(doc));
                     if current != Some(true) || unchanged != Some(true) {
                         let _ = reply.send(PasteResult { status: InsertStatus::DeferredNoTarget,
@@ -1088,12 +1084,10 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 let session_body = scope.as_ref().filter(|_| chain).map(|s| (s.session_id,
                     if s.replace { text.clone() } else { format!("{}{text}", s.previous_body) }));
                 let strict_session_edit = revisable || scope.as_ref().is_some_and(|s| s.replace);
-                let first_guarded_local_draft = revisable_guard.is_some()
-                    && scope.as_ref().is_some_and(|scope| scope.previous_body.is_empty() && !scope.replace);
                 let expected_session_document = session_body.as_ref().and_then(|_| {
-                    reader.as_ref()?.expected_document_after_paste(before.as_ref()?, &text).ok()
+                    reader.as_ref()?.expected_document_after_paste(before.as_ref()?, payload).ok()
                 });
-                if revisable && (text.is_empty() || expected_session_document.is_none()) {
+                if revisable && (payload.is_empty() || expected_session_document.is_none()) {
                     let _ = reply.send(PasteResult { status: InsertStatus::DeferredNoTarget,
                         terminal_decision: None, receipt: None, range_permission: SessionRangePermission::Unobserved });
                     continue;
@@ -1110,7 +1104,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 }
                 finish(&mut pending, RetentionResult::Superseded);
                 log::info!("[insertion] paste readback captured available={} capture_ms={} payload_chars={}",
-                    before.is_some(), capture_started.elapsed().as_millis(), text.chars().count());
+                    before.is_some(), capture_started.elapsed().as_millis(), payload.chars().count());
                 // The clipboard writer and receipt share one owner generation.
                 let mut owner = if let Some(guard) = explicit_target.as_ref() {
                     match OWNER.try_lock_until(guard.permit.deadline) {
@@ -1191,15 +1185,15 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 let current_ticket = *owner;
                 #[cfg(not(target_os = "macos"))]
                 let result = if let Some(guard) = explicit_target.as_ref() {
-                    super::insert_explicit_target_now(&text, shortcut, || guard.dispatch_current()
+                    super::insert_explicit_target_now(payload, shortcut, || guard.dispatch_current()
                         && reader.as_ref().and_then(|reader| reader.current_observation().ok()) == Some(true))
                 } else if let Some(guard) = revisable_guard.as_ref() {
-                    super::insert_explicit_target_now(&text, shortcut, || (guard.current)()
+                    super::insert_explicit_target_now(payload, shortcut, || (guard.current)()
                         && reader.as_ref().and_then(|reader| reader.current_observation().ok()) == Some(true))
                 } else if guarded_tail {
                     #[cfg(target_os = "windows")]
                     {
-                        super::insert_with_clipboard_restore_guarded_now(&text, restore, shortcut, || {
+                        super::insert_with_clipboard_restore_guarded_now(payload, restore, shortcut, || {
                             reader.as_ref().is_some_and(|reader| {
                                 reader.current_observation().ok() == Some(true)
                                     && match append_caret.as_ref() {
@@ -1211,12 +1205,12 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                         })
                     }
                     #[cfg(not(target_os = "windows"))]
-                    { dispatch(&text, restore, shortcut) }
-                } else { dispatch(&text, restore, shortcut) };
+                    { dispatch(payload, restore, shortcut) }
+                } else { dispatch(payload, restore, shortcut) };
                 #[cfg(target_os = "macos")]
                 let result = {
                     let _ = (restore, shortcut);
-                    if super::copy_transport_to_clipboard_now(&text) {
+                    if super::copy_transport_to_clipboard_now(payload) {
                         super::macos_insert_status_after_paste(super::simulate_paste())
                     } else {
                         InsertStatus::Failed
@@ -1244,7 +1238,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 let mut receipt = PasteReceipt {
                     ticket: current_ticket,
                     revision,
-                    payload: text,
+                    payload: payload.to_owned(),
                     reader,
                     before,
                     value_before,
@@ -1256,8 +1250,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     observed_document: None,
                     expected_session_document,
                     strict_session_edit,
-                    first_guarded_local_draft,
-                    staged_selection: false,
+                    staged_selection: None,
                     dispatch_session: scope.as_ref().map(|scope| scope.session_id),
                     dispatched,
                     #[cfg(target_os = "windows")]
@@ -1484,14 +1477,81 @@ fn session_document_proves_range(expected: Option<&str>, body: &str, payload: &s
 
 /// Mutation authorization is stricter than a historical paste receipt. A
 /// consumed message can release its clipboard after send, but cannot be edited.
+fn session_range_rejection(
+    owned: Option<(uuid::Uuid, &str)>,
+    consumed: bool,
+    observed_document: Option<&str>,
+    session: uuid::Uuid,
+    expected: &str,
+    current: Option<(&str, &str)>,
+    same_target: Option<bool>,
+    caret_end: Option<bool>,
+) -> Option<&'static str> {
+    if !consumed {
+        return Some("prior_paste_unconfirmed");
+    }
+    if expected.is_empty() || owned != Some((session, expected)) {
+        return Some("receipt_range_unavailable");
+    }
+    match same_target {
+        Some(true) => {}
+        Some(false) => return Some("editor_changed"),
+        None => return Some("editor_identity_unavailable"),
+    }
+    let Some((document, selection)) = current else {
+        return Some("editor_readback_unavailable");
+    };
+    if !selection.is_empty() {
+        return Some("selection_active");
+    }
+    if Some(document) != observed_document {
+        return Some("document_changed");
+    }
+    if !document.trim_end_matches(['\r', '\n']).ends_with(expected) && !document.ends_with(expected) {
+        return Some("previous_body_no_longer_at_end");
+    }
+    match caret_end {
+        Some(true) => None,
+        Some(false) => Some("caret_moved"),
+        None => Some("caret_unavailable"),
+    }
+}
+
+#[cfg(test)]
 fn session_range_owned(owned: Option<(uuid::Uuid, &str)>, consumed: bool,
     observed_document: Option<&str>, session: uuid::Uuid, expected: &str,
     current: Option<(&str, &str)>, same_target: bool, caret_end: Option<bool>) -> bool {
-    consumed && same_target && caret_end == Some(true) && !expected.is_empty()
-        && owned == Some((session, expected))
-        && current.is_some_and(|(doc, selected)| selected.is_empty()
-            && Some(doc) == observed_document
-            && (doc.ends_with(expected) || doc.trim_end_matches(['\r', '\n']).ends_with(expected)))
+    session_range_rejection(owned, consumed, observed_document, session, expected,
+        current, Some(same_target), caret_end).is_none()
+}
+
+fn revisable_suffix_edit<'a>(previous: &'a str, desired: &'a str) -> (&'a str, &'a str) {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let mut previous_boundary = 0;
+    let mut boundary = 0;
+    for (old, new) in previous.graphemes(true).zip(desired.graphemes(true)) {
+        if old != new {
+            break;
+        }
+        previous_boundary = boundary;
+        boundary += old.len();
+    }
+    if boundary == desired.len() && boundary < previous.len() {
+        // Reuse one unchanged grapheme when shortening. A paste cannot
+        // delete a selection with an empty clipboard payload.
+        boundary = previous_boundary;
+    }
+    (&previous[boundary..], &desired[boundary..])
+}
+
+#[cfg(test)]
+#[test]
+fn revisable_edit_only_pastes_changes_after_the_proven_prefix() {
+    assert_eq!(revisable_suffix_edit("前面已写好。", "前面已写好。现在写末尾。"), ("", "现在写末尾。"));
+    assert_eq!(revisable_suffix_edit("前面已写好。旧尾。", "前面已写好。新尾。"), ("旧尾。", "新尾。"));
+    assert_eq!(revisable_suffix_edit("前缀👩‍💻多余", "前缀👩‍💻"), ("👩‍💻多余", "👩‍💻"));
+    assert_eq!(revisable_suffix_edit("原文。", "原文。"), ("", ""));
 }
 
 fn still_owns_transport(
@@ -1750,14 +1810,14 @@ mod tests {
     }
 
     #[test]
-    fn stopped_local_draft_does_not_capture_or_write_the_target() {
+    fn stopped_local_append_does_not_capture_or_write_the_target() {
         let (send, receive) = mpsc::channel();
         let worker = std::thread::spawn(move || run_with_capture(receive, None,
             || panic!("a stopped recording cannot acquire an editor")));
         let origin = ticket();
         let (reply, result) = mpsc::channel();
-        send.send(Command::Revisable(
-            "local microphone draft".into(),
+        send.send(Command::GuardedLocalAppend(
+            "local phrase".into(),
             PasteShortcut::CtrlV,
             SessionPasteScope {
                 session_id: uuid::Uuid::new_v4(),
@@ -1765,7 +1825,7 @@ mod tests {
                 replace: false,
                 require_owned_append: false,
             },
-            Some(RevisableDispatchGuard { origin, current: Box::new(|| false) }),
+            RevisableDispatchGuard { origin, current: Box::new(|| false) },
             reply,
         )).unwrap();
         let outcome = result.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1786,7 +1846,7 @@ mod tests {
             ("previously written body", SessionRangePermission::Revoked)] {
             let (reply, result) = mpsc::channel();
             send.send(Command::Revisable("next body".into(), PasteShortcut::CtrlV,
-                SessionPasteScope { session_id, previous_body: body.into(), replace: !body.is_empty(), require_owned_append: false }, None, reply)).unwrap();
+                SessionPasteScope { session_id, previous_body: body.into(), replace: !body.is_empty(), require_owned_append: false }, reply)).unwrap();
             let result = result.recv().unwrap();
             assert_eq!(result.status, InsertStatus::DeferredNoTarget);
             assert_eq!(result.range_permission, permission);
@@ -1824,7 +1884,7 @@ mod tests {
                 last_value_probe: None,
                 dispatched_at,
                 observation: PasteObservation::default(),
-                completion: Some(completion), session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, first_guarded_local_draft: false, staged_selection: false, dispatch_session: None,
+                completion: Some(completion), session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, staged_selection: None, dispatch_session: None,
                 dispatched: false,
                 #[cfg(target_os = "windows")]
                 append_caret: None,
@@ -2087,7 +2147,7 @@ mod tests {
                 last_value_probe: None,
                 dispatched_at: Instant::now(),
                 observation: PasteObservation::default(),
-                completion: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, first_guarded_local_draft: false, staged_selection: false, dispatch_session: None,
+                completion: None, session_body: None, observed_document: None, expected_session_document: None, strict_session_edit: false, staged_selection: None, dispatch_session: None,
                 dispatched: false,
                 #[cfg(target_os = "windows")]
                 append_caret: None,
@@ -2319,6 +2379,22 @@ mod session_range_tests {
         assert!(session_document_proves_range(Some(&marked),"first. tail.","first. tail.",exact,&marked,true));
         assert!(!session_document_proves_range(Some(document),"first. tail.","first. tail.",exact,&marked,true),
             "native trailing text must also be represented in the exact edit witness");
+    }
+
+    #[test]
+    fn terminal_append_reports_separate_reasons_without_logging_the_document() {
+        let session = uuid::Uuid::new_v4();
+        let document = "already appended phrase";
+        let reason = |current, target, caret| session_range_rejection(
+            Some((session, document)), true, Some(document), session, document, current, target, caret,
+        );
+        assert_eq!(reason(None, None, None), Some("editor_identity_unavailable"));
+        assert_eq!(reason(None, Some(true), None), Some("editor_readback_unavailable"));
+        assert_eq!(reason(Some((document, "phrase")), Some(true), Some(true)), Some("selection_active"));
+        assert_eq!(reason(Some((document, "")), Some(true), None), Some("caret_unavailable"));
+        assert_eq!(reason(Some((document, "")), Some(true), Some(false)), Some("caret_moved"));
+        assert_eq!(reason(Some(("edited", "")), Some(true), Some(true)), Some("document_changed"));
+        assert_eq!(reason(Some((document, "")), Some(true), Some(true)), None);
     }
 
     #[test]

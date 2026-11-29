@@ -70,6 +70,17 @@ export const inputStyle: CSSProperties = {
 
 // ASR provider id 集合，跟 Settings.tsx::ASR_PRESETS 一一对应。
 // 拆成独立类型让 AdvancedSection / ProvidersSection 都能用同一份不互相依赖。
+export const WINDOWS_LOCAL_ASR_MODELS = [
+  { id: 'companion-paraformer-large', labelKey: 'asrCompanionParaformer', descriptionKey: 'paraformerDescription' },
+  { id: 'companion-sensevoice', labelKey: 'asrCompanionSenseVoice', descriptionKey: 'senseVoiceDescription' },
+] as const;
+
+export type WindowsLocalAsrModelId = typeof WINDOWS_LOCAL_ASR_MODELS[number]['id'];
+
+export function isWindowsLocalAsrModel(provider: string): provider is WindowsLocalAsrModelId {
+  return WINDOWS_LOCAL_ASR_MODELS.some(model => model.id === provider);
+}
+
 export type AsrPresetId =
   | 'volcengine'
   | 'bailian'
@@ -77,5 +88,5 @@ export type AsrPresetId =
   | 'zhipu'
   | 'groq'
   | 'whisper'
-  | 'companion-paraformer-large'
+  | WindowsLocalAsrModelId
   | 'local-qwen3';

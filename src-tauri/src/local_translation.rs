@@ -315,7 +315,22 @@ fn prepare_directory(root: &Path, id: &str, assets: &[Asset], model: bool) -> Re
     fs::rename(&content, &dest).map_err(|e| e.to_string())
 }
 
-pub(crate) struct Preparation { pair: Pair, quality: LocalTranslationQuality }
+enum TranslationModel {
+    Standard(Pair),
+    Enhanced,
+}
+
+impl TranslationModel {
+    fn for_pair(source: &str, target: &str, quality: LocalTranslationQuality) -> Result<Self, String> {
+        match quality {
+            LocalTranslationQuality::Standard => pair_for(source, target).map(Self::Standard),
+            LocalTranslationQuality::Enhanced if enhanced::supports(source, target) => Ok(Self::Enhanced),
+            LocalTranslationQuality::Enhanced => Err("local_translation_unsupported_pair".into()),
+        }
+    }
+}
+
+pub(crate) struct Preparation { model: TranslationModel }
 impl Drop for Preparation {
     fn drop(&mut self) {
         let _control = PREPARATION_CONTROL.lock();
@@ -333,7 +348,7 @@ pub(crate) fn reserve_preparation_for(source: &str, target: &str, quality: Local
     if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         return Err("local_translation_platform_unavailable".into());
     }
-    let pair = pair_for(source, target)?;
+    let model = TranslationModel::for_pair(source, target, quality)?;
     let _control = PREPARATION_CONTROL.lock();
     if PREPARING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return Err("local_translation_preparing".into());
@@ -341,19 +356,18 @@ pub(crate) fn reserve_preparation_for(source: &str, target: &str, quality: Local
     CANCEL.store(false, Ordering::Release);
     RECEIVED.store(0, Ordering::Relaxed);
     EXPECTED.store(0, Ordering::Relaxed);
-    Ok(Preparation { pair, quality })
+    Ok(Preparation { model })
 }
 impl Preparation {
     pub(crate) fn run(self) -> Result<Status, String> {
         cancelled()?;
-        let pair = &self.pair;
         let root = root()?;
-        if self.quality == LocalTranslationQuality::Enhanced {
+        let TranslationModel::Standard(pair) = &self.model else {
             enhanced::prepare(&root)?;
             let mut status = enhanced::status()?;
             status.preparing = false;
             return Ok(status);
-        }
+        };
         let catalog = catalog();
         let runtime_missing = !manifest_ready(&root.join(RUNTIME), true);
         let pair_missing = !manifest_ready(&root.join(&pair.asset.id), true);
@@ -385,9 +399,11 @@ fn worker_request(runtime: &Path, model: &Path, text: &str, timeout: Duration) -
 fn translate_owned(source: &str, target: &str, text: &str, quality: LocalTranslationQuality, owner: &supervised::Request) -> Result<String, String> {
     owner.check()?;
     if text.trim().is_empty() || text.chars().count() > 4000 { return Err("local_translation_invalid_text".into()); }
-    let pair = pair_for(source, target)?;
+    let model = TranslationModel::for_pair(source, target, quality)?;
     let root = root()?;
-    if quality == LocalTranslationQuality::Enhanced { return enhanced::translate(&root, source, target, text, owner); }
+    let TranslationModel::Standard(pair) = model else {
+        return enhanced::translate(&root, source, target, text, owner);
+    };
     let runtime = root.join(RUNTIME);
     let model = root.join(pair.asset.id);
     if !manifest_ready(&runtime, true) || !manifest_ready(&model, true) { return Err("local_translation_not_ready".into()); }
@@ -401,11 +417,15 @@ pub(crate) fn translate(source: &str, target: &str, text: &str) -> Result<String
 }
 
 pub(crate) fn language_code(language: &str) -> Option<&'static str> {
-    match language.trim() {
-        "en" | "English" => Some("en"),
-        "zh" | "简体中文" | "繁体中文" => Some("zh"),
-        _ => None,
-    }
+    static CODES: std::sync::LazyLock<std::collections::BTreeMap<String, Vec<String>>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../resources/translation/language-codes.json"))
+                .expect("compiled translation language codes")
+        });
+    let language = language.trim();
+    CODES.iter().find_map(|(code, aliases)| {
+        (code == language || aliases.iter().any(|alias| alias == language)).then_some(code.as_str())
+    })
 }
 
 /// The same explicit offline route is shared by text previews and voice
@@ -454,6 +474,18 @@ mod tests {
             assert!(relative(&asset.id).is_ok());
         }
         assert!(WORKER.contains("max_input_length=0"));
+    }
+
+    #[test]
+    fn local_translation_models_validate_their_own_catalog_pairs() {
+        for quality in [LocalTranslationQuality::Standard, LocalTranslationQuality::Enhanced] {
+            assert!(TranslationModel::for_pair("zh", "en", quality).is_ok());
+            assert!(TranslationModel::for_pair("en", "zh", quality).is_ok());
+            assert!(TranslationModel::for_pair("en", "en", quality).is_err());
+        }
+        assert_eq!(language_code(" English "), Some("en"));
+        assert_eq!(language_code("简体中文"), Some("zh"));
+        assert_eq!(language_code("繁体中文"), Some("zh"));
     }
     #[test]
     fn local_translation_manifest_rejects_corrupt_or_missing_data() {

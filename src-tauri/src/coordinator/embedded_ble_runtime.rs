@@ -1191,15 +1191,15 @@ fn record_embedded_ble_device_settings_power_status(
 }
 
 fn refresh_embedded_ble_listener(inner: &Arc<Inner>) {
-    refresh_embedded_ble_listener_with_options(inner, false, false, false);
+    refresh_embedded_ble_listener_with_options(inner, false, false, false, false);
 }
 
 fn refresh_embedded_ble_listener_after_firmware_ota(inner: &Arc<Inner>) {
-    refresh_embedded_ble_listener_with_options(inner, false, true, true);
+    refresh_embedded_ble_listener_with_options(inner, false, true, true, false);
 }
 
 fn refresh_embedded_ble_listener_after_failed_firmware_ota(inner: &Arc<Inner>) {
-    refresh_embedded_ble_listener_with_options(inner, false, true, false);
+    refresh_embedded_ble_listener_with_options(inner, false, true, false, false);
 }
 
 fn refresh_embedded_ble_listener_for_device_key_wake(inner: &Arc<Inner>) {
@@ -1209,7 +1209,11 @@ fn refresh_embedded_ble_listener_for_device_key_wake(inner: &Arc<Inner>) {
         );
         return;
     }
-    refresh_embedded_ble_listener_with_options(inner, true, false, false);
+    refresh_embedded_ble_listener_with_options(inner, true, false, false, false);
+}
+
+fn ensure_embedded_ble_background_worker(inner: &Arc<Inner>) {
+    refresh_embedded_ble_listener_with_options(inner, false, false, false, true);
 }
 
 fn refresh_embedded_ble_listener_with_options(
@@ -1217,7 +1221,18 @@ fn refresh_embedded_ble_listener_with_options(
     device_key_idle_wake: bool,
     firmware_ota_recovery: bool,
     firmware_ota_recovery_capsule: bool,
+    only_if_idle: bool,
 ) {
+    // A worker owns recovery from launch through preflight, capture and retry
+    // waits. A foreground health probe can join that worker across all phases.
+    let mut worker = inner.embedded_ble_listener_worker.lock();
+    if only_if_idle
+        && (worker.is_some_and(|generation| {
+            embedded_ble_listener_generation_is_current(inner, generation)
+        }) || embedded_ble_listener_capture_active(inner))
+    {
+        return;
+    }
     if !inner
         .embedded_ble_startup_name_sync_done
         .load(Ordering::SeqCst)
@@ -1308,9 +1323,15 @@ fn refresh_embedded_ble_listener_with_options(
         return;
     }
 
+    *worker = Some(generation);
+    drop(worker);
     let inner = Arc::clone(inner);
     async_runtime::spawn(async move {
-        embedded_ble_background_listener_loop(inner, generation).await;
+        embedded_ble_background_listener_loop(Arc::clone(&inner), generation).await;
+        let mut worker = inner.embedded_ble_listener_worker.lock();
+        if *worker == Some(generation) {
+            *worker = None;
+        }
     });
 }
 
@@ -3533,8 +3554,8 @@ fn embedded_ble_listener_capture_ready(inner: &Arc<Inner>) -> bool {
 enum EmbeddedBleForegroundProbeMode {
     /// Capture is live and TYPE:READY — never tear it down for a UI/health probe.
     ReuseReadyBackground,
-    /// Capture exists but is not ready yet — refresh may unstick a hung open.
-    RefreshBackgroundListener,
+    /// A live worker owns connection and retries while the probe waits for readiness.
+    AwaitBackgroundListener,
     StartBackgroundListener,
     ForegroundProbe,
 }
@@ -3542,8 +3563,10 @@ enum EmbeddedBleForegroundProbeMode {
 fn embedded_ble_foreground_probe_mode(inner: &Arc<Inner>) -> EmbeddedBleForegroundProbeMode {
     if embedded_ble_listener_capture_ready(inner) {
         EmbeddedBleForegroundProbeMode::ReuseReadyBackground
-    } else if embedded_ble_listener_capture_active(inner) {
-        EmbeddedBleForegroundProbeMode::RefreshBackgroundListener
+    } else if inner.embedded_ble_listener_worker.lock().is_some_and(|generation| {
+        embedded_ble_listener_generation_is_current(inner, generation)
+    }) || embedded_ble_listener_capture_active(inner) {
+        EmbeddedBleForegroundProbeMode::AwaitBackgroundListener
     } else if embedded_ble_background_listener_expected(inner) {
         EmbeddedBleForegroundProbeMode::StartBackgroundListener
     } else {

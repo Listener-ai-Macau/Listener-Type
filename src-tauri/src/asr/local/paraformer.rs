@@ -1,5 +1,6 @@
 #[cfg(target_os = "windows")]
 mod imp {
+    use super::super::companion_models::{CompanionModel, TOKENS_FILE, WEIGHTS_FILE};
     use libloading::Library;
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
@@ -21,6 +22,8 @@ mod imp {
     // 这是 OR 门里 KWS 漏掉时的兜底路径(见 dictation.rs 本地确认)。严格可选:
     // 模型或符号不可用时回退到原始音频,绝不阻塞唤醒。
     const DENOISER_MODEL: &str = "gtcrn_simple.onnx";
+    // GTCRN returns complete 16 ms hops at the native sample rate.
+    const GTCRN_HOP_SAMPLES: usize = 256;
     const DENOISER_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx";
     const DENOISER_SHA256: &str =
         "E77603AC0C23DAC3227DD2D7135B3A585CBEE2679048AECFA886657D3AE1B534";
@@ -233,8 +236,14 @@ mod imp {
     type DestroyDenoisedAudio = unsafe extern "C" fn(*const DenoisedAudio);
 
     #[derive(Deserialize)]
-    struct RecognitionResult {
-        text: String,
+    pub(crate) struct RecognitionResult {
+        pub(crate) text: String,
+        #[cfg(test)]
+        #[serde(default)]
+        pub(crate) tokens: Vec<String>,
+        #[cfg(test)]
+        #[serde(default)]
+        pub(crate) timestamps: Vec<f32>,
     }
 
     // 降噪器句柄 + 它需要的功能指针打包在一起;整体可选(None=降噪不可用)。
@@ -246,7 +255,7 @@ mod imp {
         destroy_audio: DestroyDenoisedAudio,
     }
 
-    pub struct ParaformerRuntime {
+    pub struct SherpaOfflineRecognizer {
         _onnx: Library,
         _providers: Library,
         _sherpa: Library,
@@ -261,7 +270,7 @@ mod imp {
         denoiser: Option<DenoiserBundle>,
     }
 
-    impl Drop for ParaformerRuntime {
+    impl Drop for SherpaOfflineRecognizer {
         fn drop(&mut self) {
             unsafe {
                 if let Some(denoiser) = self.denoiser.take() {
@@ -272,7 +281,7 @@ mod imp {
         }
     }
 
-    impl ParaformerRuntime {
+    impl SherpaOfflineRecognizer {
         pub fn load_cached() -> Result<Self, String> {
             let root = crate::persistence::speaker_verification_root()
                 .map_err(|err| format!("resolve local speech model directory: {err}"))?;
@@ -282,23 +291,30 @@ mod imp {
             verify_file(&model_path, MODEL_SHA256)?;
             verify_file(&tokens_path, TOKENS_SHA256)?;
 
-            Self::load_verified(&root, &model_path, &tokens_path, true)
+            Self::load_verified(&root, &model_path, &tokens_path, CompanionModel::Paraformer, true)
         }
 
-        pub(crate) fn load_companion(model_dir: &Path) -> Result<Self, String> {
-            let model_path = model_dir.join("model.int8.onnx");
-            let tokens_path = model_dir.join("tokens.txt");
-            verify_file(&model_path, "8234905D74DB17F7466A1CD110CE20F57C1FF9C1FC95DB0615D8931955DA5C54")?;
-            verify_file(&tokens_path, "59ABA8873A2ED1E122C25FEE421E25F283B63290EFBDE85C1F01A853D83CB6E6")?;
+        pub(crate) fn load_companion(model_dir: &Path, kind: CompanionModel) -> Result<Self, String> {
+            let model_path = model_dir.join(WEIGHTS_FILE);
+            let tokens_path = model_dir.join(TOKENS_FILE);
+            let assets = &kind.assets().files;
+            verify_file(&model_path, &assets[WEIGHTS_FILE].sha256)?;
+            verify_file(&tokens_path, &assets[TOKENS_FILE].sha256)?;
             crate::speech_vad_windows::pin_bundled_vad_onnx_runtime()?;
             let bundled = crate::speech_vad_windows::bundled_vad_runtime_root()
                 .ok_or("bundled speech recognition runtime unavailable")?;
-            Self::load_verified(&bundled, &model_path, &tokens_path, false)
+            Self::load_verified(&bundled, &model_path, &tokens_path, kind, false)
         }
 
-        fn load_verified(root: &Path, model_path: &Path, tokens_path: &Path, allow_denoiser: bool) -> Result<Self, String> {
-            let model = path_cstring(model_path, "Paraformer model")?;
-            let tokens = path_cstring(tokens_path, "Paraformer tokens")?;
+        fn load_verified(
+            root: &Path,
+            model_path: &Path,
+            tokens_path: &Path,
+            kind: CompanionModel,
+            allow_denoiser: bool,
+        ) -> Result<Self, String> {
+            let model = path_cstring(model_path, "offline ASR model")?;
+            let tokens = path_cstring(tokens_path, "offline ASR tokens")?;
             let provider = CString::new("cpu").expect("literal has no nul");
             let decoding = CString::new("greedy_search").expect("literal has no nul");
             let onnx_path = root.join("onnxruntime.dll");
@@ -342,14 +358,21 @@ mod imp {
                 let mut config: OfflineRecognizerConfig = std::mem::zeroed();
                 config.feat_config.sample_rate = SAMPLE_RATE;
                 config.feat_config.feature_dim = 80;
-                config.model_config.paraformer.model = model.as_ptr();
+                match kind {
+                    CompanionModel::Paraformer => config.model_config.paraformer.model = model.as_ptr(),
+                    CompanionModel::SenseVoice => config.model_config.sense_voice = SenseVoiceConfig {
+                        model: model.as_ptr(),
+                        language: c"auto".as_ptr(),
+                        use_itn: 1,
+                    },
+                }
                 config.model_config.tokens = tokens.as_ptr();
                 config.model_config.num_threads = 2;
                 config.model_config.provider = provider.as_ptr();
                 config.decoding_method = decoding.as_ptr();
                 let recognizer = create_recognizer(&config);
                 if recognizer.is_null() {
-                    return Err("initialize cached Paraformer model failed".to_string());
+                    return Err(format!("initialize cached {} model failed", kind.label()));
                 }
                 // 语音增强器严格可选:模型文件缺失或符号不可用都返回 None,
                 // transcribe_wav 会回退到原始音频,唤醒不依赖它。
@@ -423,8 +446,8 @@ mod imp {
             }
         }
 
-        // 候选整段离线降噪;任何环节失败都回退原始样本,绝不阻断转写。
-        fn denoise_samples(&self, samples: Vec<f32>) -> Vec<f32> {
+        // The optional enhancer must preserve the capture's sample clock.
+        fn denoise_samples(&self, mut samples: Vec<f32>) -> Vec<f32> {
             #[cfg(test)]
             if std::env::var_os("LISTENER_DISABLE_WAKE_DENOISER").is_some() {
                 return samples;
@@ -432,27 +455,40 @@ mod imp {
             let Some(denoiser) = self.denoiser.as_ref() else {
                 return samples;
             };
-            let n = match i32::try_from(samples.len()) {
-                Ok(n) if n > 0 => n,
-                _ => return samples,
+            let captured = samples.len();
+            let Some(padded) = captured.checked_next_multiple_of(GTCRN_HOP_SAMPLES) else {
+                return samples;
             };
-            unsafe {
-                let audio = (denoiser.run)(denoiser.handle, samples.as_ptr(), n, SAMPLE_RATE);
+            let Ok(count) = i32::try_from(padded) else {
+                return samples;
+            };
+            if count == 0 {
+                return samples;
+            }
+
+            // The native model drops incomplete hops. Complete the last one
+            // with zeros, then return exactly the captured sample count.
+            samples.resize(padded, 0.0);
+            let denoised = unsafe {
+                let audio = (denoiser.run)(denoiser.handle, samples.as_ptr(), count, SAMPLE_RATE);
                 if audio.is_null() {
-                    return samples;
-                }
-                let out = &*audio;
-                let count = out.n;
-                let ptr = out.samples;
-                // 必须在 destroy 之前把数据拷出来(它释放的就是这片内存)。
-                let denoised = if ptr.is_null() || count <= 0 {
                     None
                 } else {
-                    Some(std::slice::from_raw_parts(ptr, count as usize).to_vec())
-                };
-                (denoiser.destroy_audio)(audio);
-                denoised.unwrap_or(samples)
-            }
+                    let out = &*audio;
+                    let result = if !out.samples.is_null()
+                        && out.n == count
+                        && out.sample_rate == SAMPLE_RATE
+                    {
+                        Some(std::slice::from_raw_parts(out.samples, captured).to_vec())
+                    } else {
+                        None
+                    };
+                    (denoiser.destroy_audio)(audio);
+                    result
+                }
+            };
+            samples.truncate(captured);
+            denoised.unwrap_or(samples)
         }
 
         fn wav_samples(path: &Path) -> Result<Vec<f32>, String> {
@@ -467,6 +503,10 @@ mod imp {
         }
 
         fn transcribe_samples(&self, samples: &[f32]) -> Result<String, String> {
+            self.recognize_samples(samples).map(|result| result.text)
+        }
+
+        fn recognize_samples(&self, samples: &[f32]) -> Result<RecognitionResult, String> {
             let sample_count =
                 i32::try_from(samples.len()).map_err(|_| "local wake candidate is too long")?;
 
@@ -484,9 +524,8 @@ mod imp {
                     }
                     let json = CStr::from_ptr(raw).to_string_lossy().into_owned();
                     (self.destroy_result_json)(raw);
-                    let result: RecognitionResult = serde_json::from_str(&json)
-                        .map_err(|err| format!("decode local wake confirmation result: {err}"))?;
-                    Ok(result.text)
+                    serde_json::from_str(&json)
+                        .map_err(|err| format!("decode local wake confirmation result: {err}"))
                 })();
                 (self.destroy_stream)(stream);
                 result
@@ -513,10 +552,21 @@ mod imp {
         }
 
         pub(crate) fn decode_companion_dictation(&self, pcm: &[u8]) -> Result<String, String> {
-            if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > super::super::companion_paraformer::MAX_CHUNK_PCM_BYTES {
-                return Err("Paraformer Large requires chunks of at most 20 seconds".into());
+            if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > super::super::companion_models::MAX_CHUNK_PCM_BYTES {
+                return Err("Local dictation requires chunks of at most 20 seconds".into());
             }
             self.decode_pcm16le(pcm, false)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn probe_wake_candidate(&self, pcm: &[u8]) -> Result<RecognitionResult, String> {
+            if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > 3 * 32_000 {
+                return Err("Wake candidate probe requires up to three seconds of PCM16".into());
+            }
+            let samples = pcm.chunks_exact(2)
+                .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0)
+                .collect::<Vec<_>>();
+            self.recognize_samples(&samples)
         }
 
         fn decode_pcm16le(&self, pcm: &[u8], enhanced: bool) -> Result<String, String> {
@@ -681,7 +731,7 @@ mod imp {
             prepare_assets, CohereConfig, DenoisedAudio, FunAsrNanoConfig, OfflineModelConfig,
             OfflineRecognizerConfig, OfflineSpeechDenoiserConfig,
             OfflineSpeechDenoiserGtcrnModelConfig, OfflineSpeechDenoiserModelConfig,
-            ParaformerRuntime, Qwen3AsrConfig, WhisperConfig,
+            SherpaOfflineRecognizer, Qwen3AsrConfig, WhisperConfig,
         };
 
         #[test]
@@ -742,12 +792,32 @@ mod imp {
         }
 
         #[test]
+        #[ignore = "requires the verified cached Paraformer and native GTCRN runtime"]
+        fn gtcrn_enhances_and_preserves_the_last_partial_hop() {
+            let runtime = SherpaOfflineRecognizer::load_cached().expect("load verified local runtime");
+            assert!(runtime.has_denoiser(), "native GTCRN must be present for this test");
+
+            for captured in [257, 638, 1_000, 12_000, 32_000] {
+                let samples = (0..captured)
+                    .map(|i| {
+                        let t = i as f32 / super::SAMPLE_RATE as f32;
+                        (std::f32::consts::TAU * 193.0 * t).sin() * 0.18
+                    })
+                    .collect::<Vec<_>>();
+                let enhanced = runtime.denoise_samples(samples.clone());
+                assert_eq!(enhanced.len(), captured);
+                assert!(enhanced.iter().all(|s| s.is_finite()));
+                assert_ne!(enhanced, samples, "unexpected raw fallback at {captured} samples");
+            }
+        }
+
+        #[test]
         #[ignore = "downloads the verified Paraformer model and requires a consented WAV fixture"]
         fn cached_runtime_transcribes_real_wav() {
             let path =
                 std::env::var("LISTENER_PARAFORMER_TEST_WAV").expect("fixture path environment");
             prepare_assets().expect("prepare verified Paraformer assets");
-            let runtime = ParaformerRuntime::load_cached().expect("load cached Paraformer");
+            let runtime = SherpaOfflineRecognizer::load_cached().expect("load cached Paraformer");
             let transcript = runtime
                 .transcribe_wav(std::path::Path::new(&path))
                 .expect("transcribe fixture");
@@ -760,4 +830,4 @@ mod imp {
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{prepare_assets, ParaformerRuntime};
+pub use imp::{prepare_assets, SherpaOfflineRecognizer};

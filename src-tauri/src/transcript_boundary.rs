@@ -17,6 +17,184 @@ pub(crate) fn content_key(text: &str) -> String {
         .collect()
 }
 
+/// Binds a uniquely recognized command to the beginning of a verifier snapshot
+/// without sending or retaining its transcript. The receiver must independently
+/// establish that this snapshot begins the PCM used by the dictation decoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct LocalActivationTextEvidence {
+    prefix_digest: [u8; 32],
+    before_chars: usize,
+    through_chars: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    leading_body: Option<LeadingLocalBodyEvidence>,
+    #[serde(default)]
+    wake_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replayed_prefix_digest: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LocalWakeReplaySource {
+    pub(crate) pcm_bytes: usize,
+    sha256: [u8; 32],
+}
+
+impl LocalWakeReplaySource {
+    pub(crate) fn from_pcm(pcm: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        Self { pcm_bytes: pcm.len(), sha256: Sha256::digest(pcm).into() }
+    }
+
+    pub(crate) fn matches(self, pcm: &[u8]) -> bool {
+        self == Self::from_pcm(pcm)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LeadingLocalBodyEvidence {
+    wake_head_digest: [u8; 32],
+    body_digest: [u8; 32],
+    body_chars: usize,
+}
+
+impl LeadingLocalBodyEvidence {
+    fn from_verifier(command: &str, body: &str) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+
+        let command_chars = command.chars().count();
+        let body_prefix: String = body.chars().take(12).collect();
+        let body_chars = body_prefix.chars().count();
+        if command_chars < 4 || body_chars < 6 {
+            return None;
+        }
+        let wake_head: String = command.chars().take(command_chars.div_ceil(2)).collect();
+        Some(Self {
+            wake_head_digest: Sha256::digest(wake_head.as_bytes()).into(),
+            body_digest: Sha256::digest(body_prefix.as_bytes()).into(),
+            body_chars,
+        })
+    }
+
+    fn matches_revision(&self, revised_command: &str, revised_body: &str) -> bool {
+        use sha2::{Digest, Sha256};
+
+        let wake_head: String = revised_command
+            .chars()
+            .take(revised_command.chars().count().div_ceil(2))
+            .collect();
+        if <[u8; 32]>::from(Sha256::digest(wake_head.as_bytes())) != self.wake_head_digest {
+            return false;
+        }
+        let body = content_key(revised_body);
+        let body_prefix: String = body.chars().take(self.body_chars).collect();
+        <[u8; 32]>::from(Sha256::digest(body_prefix.as_bytes())) == self.body_digest
+            && body.match_indices(&body_prefix).count() == 1
+    }
+}
+
+impl LocalActivationTextEvidence {
+    pub(crate) fn from_verifier_text(text: &str, command: &str) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+
+        let text = content_key(text);
+        let command = content_key(command);
+        if command.is_empty() {
+            return None;
+        }
+        let mut matches = text.match_indices(&command);
+        let (start, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let end = start + command.len();
+        let wake_only = start == 0 && end == text.len();
+        let leading_body = if start == 0 && !wake_only {
+            // Keep a witness across a later revision of the wake spelling
+            // only when the verifier also recognized the beginning of the body.
+            Some(LeadingLocalBodyEvidence::from_verifier(&command, &text[end..])?)
+        } else {
+            None
+        };
+        let prefix = &text[..end];
+        Some(Self {
+            prefix_digest: Sha256::digest(prefix.as_bytes()).into(),
+            before_chars: text[..start].chars().count(),
+            through_chars: prefix.chars().count(),
+            leading_body,
+            wake_only,
+            replayed_prefix_digest: None,
+        })
+    }
+
+    pub(crate) fn needs_wake_only_replay(self) -> bool {
+        self.wake_only && self.replayed_prefix_digest.is_none()
+    }
+
+    /// The caller has compared the exact wake-only source PCM before using the
+    /// dictation decoder. Require a bounded leading revision, with no added words.
+    pub(crate) fn with_replayed_prefix(mut self, command: &str, replay: &str) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        if !self.needs_wake_only_replay() {
+            return None;
+        }
+        let command = content_key(command);
+        let replay = content_key(replay);
+        let command_digest: [u8; 32] = Sha256::digest(command.as_bytes()).into();
+        if self.prefix_digest != command_digest
+            || replay == command
+            || self.through_chars < 4
+            || replay.chars().count() != self.through_chars
+            || !command.chars().zip(replay.chars())
+                .take(self.through_chars.div_ceil(2))
+                .all(|(original, revised)| original == revised)
+        {
+            return None;
+        }
+        self.replayed_prefix_digest = Some(Sha256::digest(replay.as_bytes()).into());
+        Some(self)
+    }
+
+    pub(crate) fn split<'a>(&self, revision: &'a str) -> Option<(&'a str, &'a str)> {
+        use sha2::{Digest, Sha256};
+
+        if self.before_chars >= self.through_chars {
+            return None;
+        }
+        let mut key = String::new();
+        let mut count = 0;
+        let mut command_start = None;
+        for (offset, ch) in revision.char_indices().filter(|(_, ch)| !is_decorative(*ch)) {
+            if count == self.before_chars {
+                command_start = Some(offset);
+            }
+            for folded in ch.to_lowercase() {
+                key.push(folded);
+                count += 1;
+            }
+            if count >= self.through_chars {
+                if count != self.through_chars {
+                    return None;
+                }
+                let body = &revision[offset + ch.len_utf8()..];
+                let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+                let exact = digest == self.prefix_digest;
+                let joined_word = ch.is_ascii_alphanumeric()
+                    && body.starts_with(|next: char| next.is_ascii_alphanumeric());
+                let revised_leading_command = self.before_chars == 0
+                    && !exact
+                    && !joined_word
+                    && (self.leading_body.is_some_and(|proof| proof.matches_revision(&key, body))
+                        || (self.replayed_prefix_digest == Some(digest)
+                            && body.starts_with(is_decorative)));
+                let exact_nonleading_command = self.before_chars > 0 && exact;
+                return (exact_nonleading_command || revised_leading_command)
+                    .then_some((&revision[..command_start?], body));
+            }
+        }
+        None
+    }
+}
+
 /// Map a rendered prefix back through the actual deterministic display policy.
 /// Removing control/filler words or expanding a correction must not make the
 /// display string a provider coordinate. Only a complete matching rendering can

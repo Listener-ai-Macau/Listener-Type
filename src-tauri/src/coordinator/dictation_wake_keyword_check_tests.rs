@@ -65,6 +65,7 @@ fn both_voice_actions_keep_owner_recovery_without_accepting_foreign_phrase_hits(
                 if claimed == PhraseSignal::LocalTranscript {
                     found.matched_keyword = None;
                     c.complete_local_wake_intent = Some(CompleteLocalWakeIntent {
+                        activation_text: None,
                         range: c.current_candidate_range().unwrap(),
                     });
                 }
@@ -133,7 +134,7 @@ async fn worker_unavailable_retains_keyword_without_negative_authority() {
 #[test]
 fn completed_same_input_local_intent_needs_no_second_job() {
     let mut c = candidate(vec![0; 67200]);
-    c.complete_local_wake_intent = Some(CompleteLocalWakeIntent { range: crate::observability::CandidateRange { start:0, end:67200 } });
+    c.complete_local_wake_intent = Some(CompleteLocalWakeIntent { activation_text: None, range: crate::observability::CandidateRange { start:0, end:67200 } });
     assert!(!begin_primary_keyword_check(&mut c,&primary(),"开始录音"));
     assert!(c.primary_keyword_check.is_none());
 }

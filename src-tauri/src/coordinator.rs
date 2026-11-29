@@ -151,7 +151,7 @@ use dictation::{
     request_stop_during_starting, submit_embedded_audio_ble_once, submit_embedded_audio_ble_stream,
     submit_embedded_audio_ble_stream_background, submit_embedded_audio_file,
     submit_embedded_audio_notifications, submit_embedded_audio_streaming_file,
-    submit_embedded_audio_streaming_notifications, HOTKEY_DEBOUNCE,
+    submit_embedded_audio_streaming_notifications, stop_dictation_from_controls, HOTKEY_DEBOUNCE,
 };
 use qa::{close_qa_panel, handle_qa_hotkey_pressed, QaPhase, QaSessionState};
 #[allow(unused_imports)]
@@ -198,7 +198,7 @@ enum ActiveAsr {
     Whisper(Arc<WhisperBatchASR>),
     Bailian(Arc<BailianRealtimeASR>),
     #[cfg(target_os = "windows")]
-    CompanionParaformer(Arc<CompanionDictationAsr>),
+    CompanionLocal(Arc<dictation::LocalDictationCapture>),
     /// 本地 Qwen3-ASR；只在 macOS + 模型已下载时可达。
     #[cfg(target_os = "macos")]
     Local(Arc<crate::asr::local::LocalQwenAsr>),
@@ -257,7 +257,7 @@ struct PendingDeviceKeyBleAction {
 fn asr_transcribe_uses_global_timeout(asr: &ActiveAsr) -> bool {
     match asr {
         #[cfg(target_os = "windows")]
-        ActiveAsr::CompanionParaformer(_) => false,
+        ActiveAsr::CompanionLocal(_) => false,
         _ => true,
     }
 }
@@ -270,12 +270,16 @@ pub struct Coordinator {
 struct AutomaticWakeGuard {
     session_id: SessionId,
     phrase: String,
+    /// A verified terminal candidate handed off only its post-wake PCM.
+    terminal_body_attached: bool,
     activation_audio_end_ms: Option<u64>,
     /// Confirmed phrase search range in the retained provider PCM clock.
     /// It is not itself a phrase endpoint or permission to remove body audio.
     activation_confirmation_window_ms: Option<(u64, u64)>,
     activation_fragments: Vec<crate::transcript_boundary::ActivationFragment>,
     activation_prefix_evidence: Vec<crate::transcript_boundary::ControlPrefixEvidence>,
+    local_activation_text: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
+    local_wake_replay: Option<crate::transcript_boundary::LocalWakeReplaySource>,
     latest_audio_ms: u64,
     initial_body_wait_until_audio_ms: Option<u64>,
     /// Wall-clock twin of the audio deadline. Provider coverage can stall,
@@ -378,6 +382,7 @@ struct Inner {
     dictation_stop_feedback_at: Mutex<Option<(SessionId, Instant)>>,
     /// Listener BLE 输入源的后台订阅代次。设置变化时递增，旧监听循环会自然退出。
     embedded_ble_listener_generation: AtomicU64,
+    embedded_ble_listener_worker: Mutex<Option<u64>>,
     /// Firmware OTA 正在独占 BLE data plane。期间不要自动重启后台音频监听，避免抢占
     /// 同一个 Windows GATT device/session。
     embedded_ble_ota_active: AtomicBool,
@@ -1169,6 +1174,7 @@ impl Coordinator {
                     embedded_audio_stop_feedback_latched: AtomicBool::new(false),
                     dictation_stop_feedback_at: Mutex::new(None),
                     embedded_ble_listener_generation: AtomicU64::new(0),
+                    embedded_ble_listener_worker: Mutex::new(None),
                     embedded_ble_ota_active: AtomicBool::new(false),
                     embedded_ble_listener_cancel: Mutex::new(None),
                     embedded_ble_listener_leave_cccd_enabled_on_cancel: Mutex::new(None),
@@ -1271,6 +1277,7 @@ impl Coordinator {
                 embedded_audio_stop_feedback_latched: AtomicBool::new(false),
                 dictation_stop_feedback_at: Mutex::new(None),
                 embedded_ble_listener_generation: AtomicU64::new(0),
+                embedded_ble_listener_worker: Mutex::new(None),
                 embedded_ble_ota_active: AtomicBool::new(false),
                 embedded_ble_listener_cancel: Mutex::new(None),
                 embedded_ble_listener_leave_cccd_enabled_on_cancel: Mutex::new(None),
@@ -1434,7 +1441,7 @@ impl Coordinator {
     pub fn preload_windows_local_asr_in_background(self: &Arc<Self>, reason: &'static str) {
         #[cfg(target_os = "windows")]
         {
-            start_companion_paraformer_idle_reaper(&self.inner);
+            start_companion_models_idle_reaper(&self.inner);
             let inner = Arc::clone(&self.inner);
             tauri::async_runtime::spawn(async move {
                 // Local confirmation helper is needed for automatic wake whether or not
@@ -1453,9 +1460,11 @@ impl Coordinator {
                         "[wake-phrase] isolated local confirmation helper task failed reason={reason}: {error}"
                     ),
                 }
-                if crate::asr::local::companion_paraformer::is_provider(&inner.prefs.get().active_asr_provider) {
-                    if let Err(error) = crate::asr::local::companion_paraformer::prepare().await {
-                        log::warn!("[companion-paraformer] startup warmup failed: {error}");
+                if let Some(model) = crate::asr::local::companion_models::CompanionModel::from_provider(
+                    &inner.prefs.get().active_asr_provider,
+                ) {
+                    if let Err(error) = crate::asr::local::companion_models::prepare(model).await {
+                        log::warn!("[local-dictation] startup warmup failed provider={}: {error}", model.provider_id());
                     }
                 }
             });
@@ -2050,6 +2059,12 @@ impl Coordinator {
         if let Some(monitor) = self.inner.hotkey.lock().as_ref() {
             let (qa_trigger, translation_trigger) = modifier_shortcut_triggers(&self.inner);
             monitor.update_modifier_shortcuts(qa_trigger, translation_trigger);
+            #[cfg(target_os = "windows")]
+            monitor.update_mouse_button(if self.inner.shortcut_recording_active.load(Ordering::SeqCst) {
+                None
+            } else {
+                self.inner.prefs.get().dictation_mouse_button
+            });
         }
     }
 
@@ -2169,22 +2184,7 @@ impl Coordinator {
     }
 
     pub async fn stop_dictation(&self) -> Result<(), String> {
-        if request_embedded_ble_recording_stop_from_host(
-            &self.inner,
-            "capsule_confirm_stop_processing_start",
-        )
-        .await?
-        {
-            if listening_session_has_no_current_asr(&self.inner) {
-                end_session(&self.inner).await?;
-            }
-            return Ok(());
-        }
-        if self.inner.state.lock().phase == SessionPhase::Starting {
-            request_stop_during_starting(&self.inner, "manual stop");
-            return Ok(());
-        }
-        end_session(&self.inner).await
+        stop_dictation_from_controls(&self.inner).await
     }
 
     pub async fn submit_embedded_audio_notifications(
@@ -2255,37 +2255,17 @@ impl Coordinator {
                 record_embedded_ble_notify_ready(&self.inner);
                 return Ok(());
             }
-            EmbeddedBleForegroundProbeMode::RefreshBackgroundListener => {
-                log::info!("[embedded-ble] foreground BLE path probe refreshing unready background listener");
-                self.refresh_embedded_ble_listener();
-                record_embedded_ble_reconnect_attempt(&self.inner, "foreground_probe_refresh");
-                let result =
-                    wait_for_embedded_ble_listener_ready(&self.inner, background_recovery_timeout)
-                        .await;
-                if result.is_ok() {
-                    clear_embedded_ble_listener_last_error(&self.inner);
-                    record_embedded_ble_notify_ready(&self.inner);
-                } else if let Err(err) = &result {
-                    record_embedded_ble_listener_last_error(&self.inner, err);
-                    record_embedded_ble_recovery_failure(&self.inner, err);
-                }
-                return result;
+            EmbeddedBleForegroundProbeMode::AwaitBackgroundListener => {
+                log::info!("[embedded-ble] foreground BLE path probe joined the existing recovery");
+                return wait_for_embedded_ble_listener_ready(
+                    &self.inner, background_recovery_timeout,
+                ).await;
             }
             EmbeddedBleForegroundProbeMode::StartBackgroundListener => {
-                log::info!("[embedded-ble] foreground BLE path probe delegated to background listener recovery");
-                self.refresh_embedded_ble_listener();
-                record_embedded_ble_reconnect_attempt(&self.inner, "foreground_probe");
-                let result =
-                    wait_for_embedded_ble_listener_ready(&self.inner, background_recovery_timeout)
-                        .await;
-                if result.is_ok() {
-                    clear_embedded_ble_listener_last_error(&self.inner);
-                    record_embedded_ble_notify_ready(&self.inner);
-                } else if let Err(err) = &result {
-                    record_embedded_ble_listener_last_error(&self.inner, err);
-                    record_embedded_ble_recovery_failure(&self.inner, err);
-                }
-                return result;
+                ensure_embedded_ble_background_worker(&self.inner);
+                return wait_for_embedded_ble_listener_ready(
+                    &self.inner, background_recovery_timeout,
+                ).await;
             }
             EmbeddedBleForegroundProbeMode::ForegroundProbe => {}
         }
@@ -2558,6 +2538,10 @@ impl Coordinator {
             .store(active, Ordering::SeqCst);
         if active {
             reset_shortcut_held_state(&self.inner);
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(monitor) = self.inner.hotkey.lock().as_ref() {
+            monitor.update_mouse_button(if active { None } else { self.inner.prefs.get().dictation_mouse_button });
         }
         log::info!("[coord] shortcut recording active={active}");
     }
@@ -2842,6 +2826,20 @@ fn hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<HotkeyEvent>) {
             }
             HotkeyEvent::Released => {
                 async_runtime::spawn(async move { handle_released_edge(&inner_cloned).await });
+            }
+            #[cfg(target_os = "windows")]
+            HotkeyEvent::MouseToggle => {
+                async_runtime::spawn(async move {
+                    let phase = inner_cloned.state.lock().phase;
+                    let result = match phase {
+                        SessionPhase::Idle => dictation::begin_session(&inner_cloned).await,
+                        SessionPhase::Starting | SessionPhase::Listening => stop_dictation_from_controls(&inner_cloned).await,
+                        _ => Ok(()),
+                    };
+                    if let Err(error) = result {
+                        log::warn!("[coord] mouse dictation toggle failed: {error}");
+                    }
+                });
             }
             HotkeyEvent::Cancelled => {
                 let phase = inner_cloned.state.lock().phase;
@@ -3454,9 +3452,9 @@ fn active_asr_provider_from_preferences(inner: &Arc<Inner>) -> String {
     let prefs_provider = prefs_provider.trim();
     if prefs_provider.is_empty() {
         let stored = CredentialsVault::get_active_asr();
-        return crate::asr::local::companion_paraformer::canonical_provider(&stored).to_owned();
+        return crate::asr::local::companion_models::canonical_provider(&stored).to_owned();
     }
-    crate::asr::local::companion_paraformer::canonical_provider(prefs_provider).to_owned()
+    crate::asr::local::companion_models::canonical_provider(prefs_provider).to_owned()
 }
 
 fn sync_active_asr_provider_to_credentials_for_runtime(active_asr: &str) {
@@ -3475,8 +3473,8 @@ fn sync_active_asr_provider_to_credentials_for_runtime(active_asr: &str) {
 }
 
 fn is_windows_local_asr_provider(id: &str) -> bool {
-    let provider = crate::asr::local::companion_paraformer::canonical_provider(id);
-    crate::asr::local::companion_paraformer::is_provider(provider)
+    let provider = crate::asr::local::companion_models::canonical_provider(id);
+    crate::asr::local::companion_models::is_provider(provider)
 }
 
 fn ensure_asr_credentials(active_asr: &str) -> Result<(), String> {
@@ -3575,7 +3573,7 @@ fn schedule_local_asr_release(inner: &Arc<Inner>) {
 }
 
 #[cfg(target_os = "windows")]
-fn start_companion_paraformer_idle_reaper(inner: &Arc<Inner>) {
+fn start_companion_models_idle_reaper(inner: &Arc<Inner>) {
     const MAX_IDLE_SECS: u32 = 120;
     const CHECK_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -3590,7 +3588,7 @@ fn start_companion_paraformer_idle_reaper(inner: &Arc<Inner>) {
                 local_dictation_keep_loaded_secs(&inner).min(MAX_IDLE_SECS).into(),
             );
             // Check the phase under the model lock, immediately before dropping it.
-            if crate::asr::local::companion_paraformer::release_if_idle(limit, move || {
+            if crate::asr::local::companion_models::release_if_idle(limit, move || {
                 inner.state.lock().phase == SessionPhase::Idle
             })
             .await

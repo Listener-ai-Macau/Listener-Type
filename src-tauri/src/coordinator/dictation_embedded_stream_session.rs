@@ -470,6 +470,14 @@ impl EmbeddedStreamingDictation {
                 .as_mut()
                 .ok_or_else(|| "嵌入式音频流式听写 session 尚未创建".to_string())?;
             session.release_terminal_wake_body(inner, continuation.body)?;
+            if let Some(guard) = inner
+                .embedded_audio_automatic_wake_guard
+                .lock()
+                .as_mut()
+                .filter(|guard| guard.session_id == session.session_id)
+            {
+                guard.terminal_body_attached = true;
+            }
         }
         Ok(())
     }

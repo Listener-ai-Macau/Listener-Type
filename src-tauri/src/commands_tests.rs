@@ -3233,12 +3233,12 @@ fn credentials_status_follows_active_asr_provider_requirements() {
     ), cfg!(any(target_os = "windows", target_os = "macos")));
     #[cfg(target_os = "windows")]
     assert!(asr_configured_for_provider(
-        crate::asr::local::companion_paraformer::PROVIDER_ID,
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID,
         &snapshot()
     ));
     #[cfg(not(target_os = "windows"))]
     assert!(!asr_configured_for_provider(
-        crate::asr::local::companion_paraformer::PROVIDER_ID,
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID,
         &snapshot()
     ));
 }
@@ -3248,14 +3248,14 @@ fn credentials_status_treats_companion_local_asr_as_configured() {
     #[cfg(target_os = "windows")]
     {
         assert!(asr_configured_for_provider(
-            crate::asr::local::companion_paraformer::PROVIDER_ID,
+            crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID,
             &CredentialsSnapshot::default()
         ));
     }
     #[cfg(not(target_os = "windows"))]
     {
         assert!(!asr_configured_for_provider(
-            crate::asr::local::companion_paraformer::PROVIDER_ID,
+            crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID,
             &CredentialsSnapshot::default()
         ));
     }
@@ -3268,11 +3268,11 @@ fn local_asr_providers_skip_external_validation() {
     ), cfg!(any(target_os = "windows", target_os = "macos")));
     #[cfg(target_os = "windows")]
     assert!(active_asr_is_keyless_for_validation(
-        crate::asr::local::companion_paraformer::PROVIDER_ID
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID
     ));
     #[cfg(not(target_os = "windows"))]
     assert!(!active_asr_is_keyless_for_validation(
-        crate::asr::local::companion_paraformer::PROVIDER_ID
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID
     ));
     assert!(!active_asr_is_keyless_for_validation("volcengine"));
     assert!(!active_asr_is_keyless_for_validation("whisper"));

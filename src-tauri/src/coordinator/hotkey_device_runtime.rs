@@ -34,6 +34,10 @@ fn hotkey_supervisor_loop(inner: Arc<Inner>) {
                 if let Some(monitor) = inner.hotkey.lock().as_ref() {
                     let (qa_trigger, translation_trigger) = modifier_shortcut_triggers(&inner);
                     monitor.update_modifier_shortcuts(qa_trigger, translation_trigger);
+                    #[cfg(target_os = "windows")]
+                    if !inner.shortcut_recording_active.load(Ordering::SeqCst) {
+                        monitor.update_mouse_button(inner.prefs.get().dictation_mouse_button);
+                    }
                 }
                 *inner.hotkey_status.lock() = HotkeyStatus {
                     adapter,

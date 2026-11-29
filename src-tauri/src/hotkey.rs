@@ -24,6 +24,8 @@ use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyIns
 pub enum HotkeyEvent {
     Pressed,
     Released,
+    #[cfg(target_os = "windows")]
+    MouseToggle,
     Cancelled,
     /// Shift（或未来配置项指定的修饰键）按下边沿。可在录音过程中任何时刻产生；
     /// 上层据此切换到翻译输出管线。详见 issue #4。
@@ -49,6 +51,10 @@ mod tests {
             translation_trigger: RwLock::new(None),
             translation_trigger_held: AtomicBool::new(true),
             translation_modifier_held: AtomicBool::new(true),
+            #[cfg(target_os = "windows")]
+            mouse_button: Default::default(),
+            #[cfg(target_os = "windows")]
+            mouse_button_held: Default::default(),
         }
     }
 
@@ -112,6 +118,8 @@ pub trait HotkeyAdapter: Send + Sync {
         translation_trigger: Option<HotkeyTrigger>,
     );
     fn reset_held_state(&self);
+    #[cfg(target_os = "windows")]
+    fn update_mouse_button(&self, button: Option<u8>);
     fn shutdown(&self) {}
 }
 
@@ -126,6 +134,10 @@ struct Shared {
     /// Shift（翻译修饰键）当前是否按住。用于在 FLAGS_CHANGED 上识别 down 边沿
     /// （只在 false → true 时往上层发 TranslationModifierPressed）。详见 issue #4。
     translation_modifier_held: AtomicBool,
+    #[cfg(target_os = "windows")]
+    mouse_button: std::sync::atomic::AtomicU8,
+    #[cfg(target_os = "windows")]
+    mouse_button_held: std::sync::atomic::AtomicU8,
 }
 
 pub struct HotkeyMonitor {
@@ -164,6 +176,11 @@ impl HotkeyMonitor {
 
     pub fn reset_held_state(&self) {
         self.adapter.reset_held_state();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn update_mouse_button(&self, button: Option<u8>) {
+        self.adapter.update_mouse_button(button);
     }
 
     pub fn capability() -> HotkeyCapability {
@@ -231,6 +248,10 @@ where
         translation_trigger: RwLock::new(None),
         translation_trigger_held: AtomicBool::new(false),
         translation_modifier_held: AtomicBool::new(false),
+        #[cfg(target_os = "windows")]
+        mouse_button: Default::default(),
+        #[cfg(target_os = "windows")]
+        mouse_button_held: Default::default(),
     });
 
     let thread_shared = Arc::clone(&shared);
@@ -767,7 +788,7 @@ mod platform {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
         TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG,
-        WH_KEYBOARD_LL, WM_QUIT,
+        MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
     use super::{
@@ -842,6 +863,10 @@ mod platform {
             reset_shared_held_state(&self.shared);
         }
 
+        fn update_mouse_button(&self, button: Option<u8>) {
+            self.shared.mouse_button.store(button.unwrap_or(0), Ordering::Relaxed);
+        }
+
         fn shutdown(&self) {
             unsafe {
                 if let Err(err) = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0))
@@ -889,6 +914,8 @@ mod platform {
                 }
             }
 
+            let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), None, 0)
+                .map_err(|error| log::warn!("[hotkey] Windows mouse button hook unavailable: {error}")).ok();
             let mut message = MSG::default();
             loop {
                 let result = GetMessageW(&mut message, None, 0, 0).0;
@@ -912,9 +939,39 @@ mod platform {
             {
                 let _ = UnhookWindowsHookEx(hook);
             }
+            if let Some(hook) = mouse_hook { let _ = UnhookWindowsHookEx(hook); }
             HOOK_CONTEXT.store(std::ptr::null_mut(), AtomicOrdering::SeqCst);
             let _ = Box::from_raw(context);
         }
+    }
+
+    unsafe extern "system" fn low_level_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let context = HOOK_CONTEXT.load(AtomicOrdering::SeqCst);
+        if code == HC_ACTION as i32 && !context.is_null()
+            && matches!(wparam.0 as u32, WM_XBUTTONDOWN | WM_XBUTTONUP)
+        {
+            let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            let button = match event.mouseData >> 16 { 1 => 4, 2 => 5, _ => 0 };
+            let context = unsafe { &*context };
+            if event.flags & 1 == 0 && handle_mouse_button(context, button, wparam.0 as u32 == WM_XBUTTONDOWN) {
+                return LRESULT(1);
+            }
+        }
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    fn handle_mouse_button(context: &CallbackContext, button: u8, pressed: bool) -> bool {
+        if !matches!(button, 4 | 5) { return false; }
+        if !pressed {
+            return context.shared.mouse_button_held.compare_exchange(
+                button, 0, Ordering::Relaxed, Ordering::Relaxed,
+            ).is_ok();
+        }
+        if context.shared.mouse_button.load(Ordering::Relaxed) != button { return false; }
+        if context.shared.mouse_button_held.swap(button, Ordering::Relaxed) != button {
+            send_or_log(&context.tx, HotkeyEvent::MouseToggle);
+        }
+        true
     }
 
     unsafe extern "system" fn low_level_keyboard_proc(
@@ -1182,7 +1239,26 @@ mod platform {
                 translation_trigger: RwLock::new(None),
                 translation_trigger_held: AtomicBool::new(false),
                 translation_modifier_held: AtomicBool::new(false),
+                mouse_button: Default::default(),
+                mouse_button_held: Default::default(),
             })
+        }
+
+        #[test]
+        fn mouse_side_button_toggles_without_changing_the_keyboard_binding() {
+            let shared = shared(HotkeyTrigger::RightControl);
+            let (context, received) = callback_context(Arc::clone(&shared));
+            assert!(!handle_mouse_button(&context, 4, true));
+            shared.mouse_button.store(4, Ordering::Relaxed);
+            assert!(!handle_mouse_button(&context, 5, true));
+            assert!(handle_mouse_button(&context, 4, true));
+            assert!(handle_mouse_button(&context, 4, true));
+            assert_eq!(received.try_recv().unwrap(), HotkeyEvent::MouseToggle);
+            assert!(received.try_recv().is_err());
+            shared.mouse_button.store(0, Ordering::Relaxed);
+            assert!(handle_mouse_button(&context, 4, false));
+            assert!(!handle_mouse_button(&context, 4, true));
+            assert_eq!(shared.binding.read().trigger, HotkeyTrigger::RightControl);
         }
 
         fn callback_context(shared: Arc<Shared>) -> (CallbackContext, mpsc::Receiver<HotkeyEvent>) {

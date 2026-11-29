@@ -1,9 +1,9 @@
 fn dictation_asr_engine_backend_id(active_asr: &str) -> &'static str {
-    let active_asr = crate::asr::local::companion_paraformer::canonical_provider(active_asr);
+    let active_asr = crate::asr::local::companion_models::canonical_provider(active_asr);
     if crate::asr::local::is_local_qwen3(active_asr) {
         "local-qwen3"
-    } else if crate::asr::local::companion_paraformer::is_provider(active_asr) {
-        crate::asr::local::companion_paraformer::PROVIDER_ID
+    } else if let Some(model) = crate::asr::local::companion_models::CompanionModel::from_provider(active_asr) {
+        model.provider_id()
     } else if is_bailian_provider(active_asr) {
         "bailian"
     } else if is_whisper_compatible_provider(active_asr) {
@@ -17,7 +17,11 @@ fn dictation_asr_engine_label(active_asr: &str) -> String {
     match dictation_asr_engine_backend_id(active_asr) {
         "volcengine" => "Volcengine".to_string(),
         "local-qwen3" => "Local Qwen3-ASR".to_string(),
-        crate::asr::local::companion_paraformer::PROVIDER_ID => "Companion Paraformer Large".to_string(),
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID
+        | crate::asr::local::companion_models::SENSEVOICE_PROVIDER_ID => {
+            crate::asr::local::companion_models::CompanionModel::from_provider(active_asr)
+                .expect("configured local model").label().to_string()
+        },
         "bailian" => "Bailian".to_string(),
         "whisper-compatible" => format!("Whisper-compatible ({})", active_asr.trim()),
         _ => active_asr.trim().to_string(),

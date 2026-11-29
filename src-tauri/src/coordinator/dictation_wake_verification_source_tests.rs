@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn local_activation_text_stays_bound_to_the_decoder_pcm_origin() {
+    use crate::observability::CandidateRange;
+    use crate::transcript_boundary::LocalActivationTextEvidence;
+
+    let activation_text = LocalActivationTextEvidence::from_verifier_text(
+        "试一下，开始录音，继续说。", "开始录音",
+    );
+    let proof = CompleteLocalWakeIntent {
+        range: CandidateRange { start: 0, end: 97_120 },
+        activation_text,
+    };
+    assert!(activation_text.is_some());
+    assert_eq!(
+        proof.text_for_retained_audio(CandidateRange { start: 0, end: 100_384 }),
+        activation_text,
+    );
+    assert!(proof.text_for_retained_audio(CandidateRange { start: 0, end: 62_000 }).is_none());
+    assert!(proof.text_for_retained_audio(CandidateRange { start: 640, end: 100_384 }).is_none());
+    let interior = CompleteLocalWakeIntent { range: CandidateRange { start: 640, end: 97_120 }, ..proof };
+    assert!(interior.text_for_retained_audio(CandidateRange { start: 0, end: 100_384 }).is_none());
+}
+
 fn fact(start: u64, end: u64) -> crate::observability::CandidateSourceRunFact {
     let emitted = crate::embedded_audio::StreamingPcmRange { start, end };
     crate::observability::CandidateSourceRunFact {

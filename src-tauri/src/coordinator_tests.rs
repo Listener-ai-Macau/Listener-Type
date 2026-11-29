@@ -1976,18 +1976,45 @@ async fn embedded_ble_start_dictation_reuses_ready_background_without_reopen() {
         ));
 }
 
-#[test]
-fn embedded_ble_foreground_probe_refreshes_active_background_even_when_unready() {
+#[tokio::test]
+async fn embedded_ble_foreground_probe_does_not_cancel_an_unready_background_capture() {
     let coordinator = Coordinator::new();
-    let active = install_embedded_ble_listener_cancel(&coordinator.inner, 1);
-
+    let generation = coordinator.embedded_ble_listener_generation();
+    let active = install_embedded_ble_listener_cancel(&coordinator.inner, generation);
     assert_eq!(
         embedded_ble_foreground_probe_mode(&coordinator.inner),
-        EmbeddedBleForegroundProbeMode::RefreshBackgroundListener
+        EmbeddedBleForegroundProbeMode::AwaitBackgroundListener,
     );
 
-    cancel_embedded_ble_listener_capture(&coordinator.inner, "test cleanup", false);
-    assert!(active.load(Ordering::SeqCst));
+    let mut probe = Box::pin(coordinator.probe_embedded_audio_ble_subscription(Some(1_000)));
+    assert!(std::future::poll_fn(|context| std::task::Poll::Ready(
+        std::future::Future::poll(probe.as_mut(), context).is_pending(),
+    )).await);
+    mark_embedded_ble_listener_ready(&coordinator.inner, &active);
+    probe.await.unwrap();
+
+    assert_eq!(coordinator.embedded_ble_listener_generation(), generation);
+    assert!(!active.load(Ordering::SeqCst));
+    assert!(embedded_ble_listener_capture_ready(&coordinator.inner));
+}
+
+#[test]
+fn embedded_ble_foreground_probe_joins_background_worker_during_retry_gap() {
+    let coordinator = Coordinator::new();
+    let inner = &coordinator.inner;
+    let mut prefs = inner.prefs.get();
+    prefs.dictation_input_source = DictationInputSource::EmbeddedBle;
+    inner.prefs.replace_for_tests(prefs);
+    let generation = coordinator.embedded_ble_listener_generation();
+    *inner.embedded_ble_listener_worker.lock() = Some(generation);
+    assert!(!embedded_ble_listener_capture_active(inner));
+    assert_eq!(
+        embedded_ble_foreground_probe_mode(inner),
+        EmbeddedBleForegroundProbeMode::AwaitBackgroundListener,
+    );
+    ensure_embedded_ble_background_worker(inner);
+    assert_eq!(coordinator.embedded_ble_listener_generation(), generation);
+    assert_eq!(*inner.embedded_ble_listener_worker.lock(), Some(generation));
 }
 
 #[tokio::test]
@@ -1997,6 +2024,9 @@ async fn embedded_ble_foreground_probe_routes_selected_source_to_background_list
 
     let coordinator = Coordinator::new();
     force_microphone_input_for_test(&coordinator);
+    let mut prefs = coordinator.inner.prefs.get();
+    prefs.dictation_input_source_user_overridden = true;
+    coordinator.inner.prefs.replace_for_tests(prefs);
     assert_eq!(
         embedded_ble_foreground_probe_mode(&coordinator.inner),
         EmbeddedBleForegroundProbeMode::ForegroundProbe
@@ -2020,7 +2050,7 @@ async fn embedded_ble_foreground_probe_routes_selected_source_to_background_list
     let active = install_embedded_ble_listener_cancel(&coordinator.inner, 1);
     assert_eq!(
         embedded_ble_foreground_probe_mode(&coordinator.inner),
-        EmbeddedBleForegroundProbeMode::RefreshBackgroundListener
+        EmbeddedBleForegroundProbeMode::AwaitBackgroundListener
     );
     cancel_embedded_ble_listener_capture(&coordinator.inner, "test cleanup", false);
     assert!(active.load(Ordering::SeqCst));
@@ -4774,22 +4804,22 @@ fn window_key_matcher_mirrors_windows_trigger_aliases() {
 fn companion_local_provider_is_keyless_and_not_whisper_compatible() {
     #[cfg(target_os = "windows")]
     assert!(is_keyless_local_asr_provider(
-        crate::asr::local::companion_paraformer::PROVIDER_ID
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID
     ));
     #[cfg(not(target_os = "windows"))]
     assert!(!is_keyless_local_asr_provider(
-        crate::asr::local::companion_paraformer::PROVIDER_ID
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID
     ));
     assert!(!is_whisper_compatible_provider(
-        crate::asr::local::companion_paraformer::PROVIDER_ID
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID
     ));
 }
 
 #[cfg(target_os = "windows")]
 #[test]
 fn local_dictation_owns_its_transcription_timeout() {
-    let provider = Arc::new(crate::asr::local::companion_provider::CompanionDictationAsr::new());
-    let active_asr = ActiveAsr::CompanionParaformer(provider);
+    let provider = Arc::new(crate::asr::local::companion_provider::CompanionDictationAsr::new(crate::asr::local::companion_models::CompanionModel::Paraformer));
+    let active_asr = ActiveAsr::CompanionLocal(Arc::new(dictation::LocalDictationCapture::new(provider)));
     assert!(!asr_transcribe_uses_global_timeout(&active_asr));
 }
 

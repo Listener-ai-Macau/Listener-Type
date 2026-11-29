@@ -3131,7 +3131,7 @@ fn dictation_asr_quality_warning_marks_non_core_engines() {
     assert!(dictation_asr_uses_core_accurate_engine("volcengine"));
     assert_eq!(dictation_asr_quality_warning("volcengine"), None);
     assert_eq!(dictation_asr_quality_warning(
-        crate::asr::local::companion_paraformer::PROVIDER_ID,
+        crate::asr::local::companion_models::PARAFORMER_PROVIDER_ID,
     ), None);
 
     assert_eq!(
@@ -12243,6 +12243,7 @@ fn rolling_local_confirmation_discards_only_stale_exploratory_tasks() {
         inference_ms: 200,
         snapshot_pcm_ms: 2_000,
         recovered_keyword_end_seconds: Some(0.8),
+        activation_text: None,
         source_window: None,
     };
     assert!(super::stale_local_confirmation_can_activate(
@@ -15055,6 +15056,7 @@ fn near_retry_arms_only_on_full_length_near_evidence() {
         inference_ms: 120,
         snapshot_pcm_ms: 1_600,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     assert!(super::local_near_retry_should_arm(&near, 5, 0));
@@ -15102,6 +15104,7 @@ fn target_speaker_endpoint_strong_start_prefix_gets_one_non_authoritative_latenc
         inference_ms: 150,
         snapshot_pcm_ms: 1_600,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     assert!(super::local_confirmation_prefix_retry_eligible(&partial, 4));
@@ -15158,6 +15161,7 @@ fn bounded_rolling_owner_near_match_reaches_voiceprint_gate_without_swallowing_b
         inference_ms: 314,
         snapshot_pcm_ms: 1_880,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     assert!(super::live_owner_near_wake_can_attempt(
@@ -16486,6 +16490,7 @@ fn phonetic_near_match_requires_independent_kws_and_never_wakes_alone() {
         inference_ms: 100,
         snapshot_pcm_ms: 1_400,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     assert!(super::phonetic_near_phrase_evidence(&near, 4));
@@ -16525,6 +16530,7 @@ fn phonetic_near_match_requires_independent_kws_and_never_wakes_alone() {
         inference_ms: 100,
         snapshot_pcm_ms: 1_400,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     assert_eq!(
@@ -16570,6 +16576,7 @@ fn terminal_owner_local_near_recovery_matches_installed_session_501_without_broa
         inference_ms: 872,
         snapshot_pcm_ms: 5_000,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     assert!(super::enrolled_terminal_local_near_can_accept(
@@ -16645,6 +16652,7 @@ fn terminal_open_near_recovery_matches_session_2274297156_gated_by_voiceprint_fl
         inference_ms: 640,
         snapshot_pcm_ms: 5_000,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     let drifted_owner_voice = Ok(crate::speaker_verification::VerificationResult {
@@ -16776,6 +16784,7 @@ fn repeated_start_aligned_half_phrase_requires_enrolled_owner_for_overlap_recove
         inference_ms: 205,
         snapshot_pcm_ms: 2_439,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     assert!(!super::overlap_degraded_owner_phrase_evidence(
@@ -16942,6 +16951,7 @@ fn exact_phrase_only_local_confirmation_refines_late_keyword_boundary() {
         inference_ms: 100,
         snapshot_pcm_ms: 2_775,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     let refined = super::refined_wake_end_seconds(1.915, &confirmation, 4);
@@ -17048,6 +17058,7 @@ fn local_only_start_phrase_has_a_bounded_nonzero_audio_endpoint() {
         inference_ms: 100,
         snapshot_pcm_ms: 1_800,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
     };
     let estimated = super::refined_wake_end_seconds(0.0, &confirmation, 4);
@@ -17055,6 +17066,7 @@ fn local_only_start_phrase_has_a_bounded_nonzero_audio_endpoint() {
 
     let recovered = super::LocalWakeConfirmation {
         recovered_keyword_end_seconds: Some(0.72),
+        activation_text: None,
         source_window: None,
         ..confirmation
     };
@@ -17062,6 +17074,7 @@ fn local_only_start_phrase_has_a_bounded_nonzero_audio_endpoint() {
 
     let later_keyword_occurrence = super::LocalWakeConfirmation {
         recovered_keyword_end_seconds: Some(1.84),
+        activation_text: None,
         source_window: None,
         ..confirmation
     };
@@ -17072,6 +17085,7 @@ fn local_only_start_phrase_has_a_bounded_nonzero_audio_endpoint() {
     let later = super::LocalWakeConfirmation {
         phrase_relation: crate::wake_phrase::LocalPhraseRelation::PresentLater,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: None,
         ..confirmation
     };
@@ -20084,6 +20098,7 @@ fn terminal_kws_confirmed_tail_keeps_identity_without_inventing_word_boundary() 
         inference_ms: 63,
         snapshot_pcm_ms: 5_000,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: Some(super::LocalConfirmationCoverage {
             start_bytes: 1_020 * 32,
             end_bytes: 6_020 * 32,
@@ -20128,6 +20143,7 @@ fn completed_confirmation_uses_frozen_source_clock_after_candidate_rotation() {
         inference_ms: 80,
         snapshot_pcm_ms: 2_000,
         recovered_keyword_end_seconds: None,
+        activation_text: None,
         source_window: Some(super::LocalConfirmationCoverage { start_bytes: 160_000, end_bytes: 224_000 }),
     };
     let input = Some(crate::observability::CandidateRange { start: 900_000, end: 1_060_000 });
@@ -21883,7 +21899,7 @@ fn complete_wake_intent_real_keyword_survives_missing_secondary_and_unknown_coor
 fn complete_wake_intent_local_phrase_remains_bound_to_its_actual_input() {
     use denzic_voice_activation_v1_core::PhraseSignal;
     use crate::observability::CandidateRange;
-    let proof=Some(super::CompleteLocalWakeIntent {range:CandidateRange {start:32_000,end:96_000}});
+    let proof=Some(super::CompleteLocalWakeIntent { activation_text: None, range:CandidateRange {start:32_000,end:96_000}});
     let evaluate=|current| super::qualify_candidate_wake_intent(PhraseSignal::LocalTranscript,
         crate::speech_decision_kernel::KeywordPhraseEvidence::Unobserved,proof,current,false);
     assert_eq!(evaluate(Some(CandidateRange {start:0,end:128_000})),PhraseSignal::LocalTranscript);
@@ -21897,7 +21913,7 @@ fn complete_wake_intent_empty_local_range_cannot_become_a_command() {
     use crate::observability::CandidateRange;
     assert_eq!(super::qualify_candidate_wake_intent(denzic_voice_activation_v1_core::PhraseSignal::LocalTranscript,
         crate::speech_decision_kernel::KeywordPhraseEvidence::Unobserved,
-        Some(super::CompleteLocalWakeIntent {range:CandidateRange {start:64_000,end:64_000}}),
+        Some(super::CompleteLocalWakeIntent { activation_text: None, range:CandidateRange {start:64_000,end:64_000}}),
         Some(CandidateRange {start:0,end:96_000}),false),denzic_voice_activation_v1_core::PhraseSignal::None);
 }
 

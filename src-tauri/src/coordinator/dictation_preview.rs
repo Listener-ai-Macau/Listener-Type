@@ -629,7 +629,11 @@ fn wake_phrase_character_matches(actual: char, expected: char) -> bool {
         .is_some_and(|(actual, expected)| actual.plain() == expected.plain())
 }
 
-fn strip_activation_after_short_lead_in(text: &str, phrase: &[char]) -> Option<String> {
+fn strip_activation_with_bounded_lead_in(
+    text: &str,
+    phrase: &[char],
+    min_lead_in: usize,
+) -> Option<String> {
     const MAX_LEAD_IN_CONTENT_CHARS: usize = 2;
     if phrase.len() < 2 || text.is_empty() {
         return None;
@@ -646,8 +650,8 @@ fn strip_activation_after_short_lead_in(text: &str, phrase: &[char]) -> Option<S
             break;
         }
     }
-    let max_lead = MAX_LEAD_IN_CONTENT_CHARS.min(content_starts.len().saturating_sub(1));
-    for lead in 1..=max_lead {
+    let max_lead = MAX_LEAD_IN_CONTENT_CHARS.min(content_starts.len().checked_sub(1)?);
+    for lead in min_lead_in..=max_lead {
         let remainder = &text[content_starts[lead]..];
         let mut phrase_index = 0usize;
         let mut consumed_end = 0usize;
@@ -828,7 +832,7 @@ fn strip_automatic_activation_prefix(text: &str, phrase: &str, partial: bool) ->
                 text,
                 phrase.len(),
                 strip_bounded_near_activation_prefix(activation_candidate, &phrase)
-                    .or_else(|| strip_activation_after_short_lead_in(activation_candidate, &phrase))
+                    .or_else(|| strip_activation_with_bounded_lead_in(activation_candidate, &phrase, 1))
                     .or_else(|| strip_bounded_activation_suffix(activation_candidate, &phrase))
                     .unwrap_or_else(|| text.to_string()),
             );
@@ -880,10 +884,13 @@ fn arm_automatic_wake_text_guard(
     *inner.embedded_audio_automatic_wake_guard.lock() = Some(AutomaticWakeGuard {
         session_id,
         phrase,
+        terminal_body_attached: false,
         activation_audio_end_ms: None,
         activation_confirmation_window_ms: None,
         activation_fragments: Vec::new(),
         activation_prefix_evidence: Vec::new(),
+        local_activation_text: None,
+        local_wake_replay: None,
         latest_audio_ms: capsule_audio_boundary_ms,
         initial_body_wait_until_audio_ms: body_wait_armed_immediately.then_some(
             capsule_audio_boundary_ms.saturating_add(EMBEDDED_AUTOMATIC_BODY_INITIAL_WAIT_MS),
@@ -1189,15 +1196,26 @@ fn filter_automatic_wake_text(
 
 struct ResolvedAutomaticWakeText {
     text: String,
-    /// Exact timed source evidence has located this session's activation.
+    /// Source-aligned evidence has located this session's activation.
     /// This is control-prefix provenance, not speaker or editor permission.
     activation_resolved: bool,
+}
+
+fn render_confirmed_local_activation(guard: &AutomaticWakeGuard, text: &str) -> Option<String> {
+    let (before, after) = guard.local_activation_text?.split(text)?;
+    let body = after
+        .trim_start_matches(is_embedded_audio_partial_preview_decorative)
+        .trim();
+    if !automatic_wake_text_counts_as_body(body) {
+        return Some(String::new());
+    }
+    Some(format!("{}{body}", before.trim_start()))
 }
 
 fn resolve_automatic_wake_text(
     inner: &Arc<Inner>, session_id: SessionId, text: &str, partial: bool,
 ) -> ResolvedAutomaticWakeText {
-    let (phrase, timed_body, late_body_blocked, activation_pending) = inner
+    let (phrase, proven_body, late_body_blocked, activation_pending) = inner
         .embedded_audio_automatic_wake_guard
         .lock()
         .as_ref()
@@ -1206,7 +1224,8 @@ fn resolve_automatic_wake_text(
             (
                 Some(guard.phrase.clone()),
                 guard.activation_prefix_evidence.iter().rev()
-                    .find_map(|evidence| evidence.body(text).map(str::to_string)),
+                    .find_map(|evidence| evidence.body(text).map(str::to_string))
+                    .or_else(|| render_confirmed_local_activation(guard, text)),
                 guard.stop_requested && !guard.body_started,
                 guard.activation_confirmation_window_ms.is_some() && guard.activation_audio_end_ms.is_none(),
             )
@@ -1214,7 +1233,7 @@ fn resolve_automatic_wake_text(
         .unwrap_or((None, None, false, false));
     // Early provider callbacks may contain only the ambient preamble. They
     // cannot become immutable editor text while activation location is pending.
-    if activation_pending && timed_body.is_none() {
+    if activation_pending && proven_body.is_none() {
         // A final can omit provider word coordinates. The independently
         // confirmed activation is still removable when it uniquely starts
         // that final; never authorize an untimed ambient preamble or a live
@@ -1229,12 +1248,11 @@ fn resolve_automatic_wake_text(
             return ResolvedAutomaticWakeText { text: String::new(), activation_resolved: false };
         }
     }
-    // Audio-aligned evidence is tied to this exact provider revision. Once it
-    // identifies the control prefix, do not strip a later literal wake phrase
-    // from the body a second time. Untimed revisions retain the legacy path.
-    let body_phrase = if timed_body.is_some() { None } else { phrase.as_deref() };
-    let activation_resolved = timed_body.is_some();
-    let filtered = timed_body.unwrap_or_else(|| phrase.as_deref().map_or_else(
+    // Resolved control belongs to this exact revision. Later literal mentions
+    // stay in the body; unresolved revisions keep the existing fallback.
+    let body_phrase = if proven_body.is_some() { None } else { phrase.as_deref() };
+    let activation_resolved = proven_body.is_some();
+    let filtered = proven_body.unwrap_or_else(|| phrase.as_deref().map_or_else(
         || preserve_recording_transcript(text),
         |phrase| strip_automatic_activation_prefix(text, phrase, partial && !late_body_blocked),
     ));

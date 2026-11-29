@@ -172,7 +172,7 @@ pub(super) async fn handle_pressed(inner: &Arc<Inner>) {
     }
     let prefs = inner.prefs.get();
     let mode = prefs.hotkey.mode;
-    if prefs.dictation_input_source == DictationInputSource::EmbeddedBle {
+    if !cfg!(target_os = "windows") && prefs.dictation_input_source == DictationInputSource::EmbeddedBle {
         log::info!("[coord] hotkey press ignored; Listener BLE input is driven by hardware key");
         return;
     }
@@ -182,16 +182,11 @@ pub(super) async fn handle_pressed(inner: &Arc<Inner>) {
         (HotkeyMode::Toggle, SessionPhase::Idle) => {
             let _ = begin_session(inner).await;
         }
-        (HotkeyMode::Toggle, SessionPhase::Listening) => {
-            let _ = end_session(inner).await;
+        (HotkeyMode::Toggle, SessionPhase::Listening | SessionPhase::Starting) => {
+            let _ = stop_dictation_from_controls(inner).await;
         }
         (HotkeyMode::Hold, SessionPhase::Idle) => {
             let _ = begin_session(inner).await;
-        }
-        // Toggle 模式 Starting 阶段第二次按 → 用户想停。
-        // 不能直接 end_session（ASR session 还没建好），存边沿，握手完成后立即触发。
-        (HotkeyMode::Toggle, SessionPhase::Starting) => {
-            request_stop_during_starting(inner, "toggle stop edge");
         }
         _ => {}
     }
@@ -216,11 +211,11 @@ pub(super) async fn handle_released_edge(inner: &Arc<Inner>) {
 pub(super) async fn handle_released(inner: &Arc<Inner>) {
     let prefs = inner.prefs.get();
     let mode = prefs.hotkey.mode;
-    if prefs.dictation_input_source == DictationInputSource::EmbeddedBle {
-        log::info!("[coord] hotkey release ignored; Listener BLE input is driven by hardware key");
-        return;
-    }
-    let phase = inner.state.lock().phase;
+    let (phase, microphone) = {
+        let state = inner.state.lock();
+        (state.phase, state.computer_microphone)
+    };
+    if !microphone { return; }
     log::info!("[coord] hotkey released (mode={mode:?}, phase={phase:?})");
     if mode == HotkeyMode::Hold {
         match phase {
@@ -234,6 +229,20 @@ pub(super) async fn handle_released(inner: &Arc<Inner>) {
             _ => {}
         }
     }
+}
+
+pub(super) async fn stop_dictation_from_controls(inner: &Arc<Inner>) -> Result<(), String> {
+    if request_embedded_ble_recording_stop_from_host(inner, "capsule_confirm_stop_processing_start").await? {
+        if listening_session_has_no_current_asr(inner) {
+            end_session(inner).await?;
+        }
+        return Ok(());
+    }
+    if inner.state.lock().phase == SessionPhase::Starting {
+        request_stop_during_starting(inner, "manual stop");
+        return Ok(());
+    }
+    end_session(inner).await
 }
 
 pub(super) fn request_stop_during_starting(inner: &Arc<Inner>, reason: &str) {
@@ -282,6 +291,7 @@ async fn begin_microphone_session(inner: &Arc<Inner>, translation: bool, wake_to
         else {
             return Ok(());
         };
+        state.computer_microphone = true;
         state.focus_target_title = focus_title;
         // Bind the output mode while creating this exact session, before any
         // microphone/ASR await or preview. A delayed startup must not mark a
@@ -346,16 +356,20 @@ async fn begin_microphone_session(inner: &Arc<Inner>, translation: bool, wake_to
     // 之前在这一行就 emit 会让用户看到录音条后立刻开口，但 mic 还在 cpal init
     // 窗口（50-200ms）内 → 开头几个字物理上录不到。详见 issue 备注。
     #[cfg(target_os = "windows")]
-    if is_windows_local_asr_provider(&active_asr) {
-        let local = Arc::new(CompanionDictationAsr::new());
+    if let Some(model) = crate::asr::local::companion_models::CompanionModel::from_provider(&active_asr) {
+        let capture = Arc::new(LocalDictationCapture::new(Arc::new(CompanionDictationAsr::new(model))));
         if !store_asr_for_session(
             inner,
             current_session_id,
-            ActiveAsr::CompanionParaformer(Arc::clone(&local)),
+            ActiveAsr::CompanionLocal(Arc::clone(&capture)),
         ) { return Ok(()); }
-        let capture = Arc::new(LocalMicrophoneConsumer::new(local));
         if start_recorder_for_starting(inner, current_session_id, &active_asr, capture.clone()).await? {
-            spawn_local_microphone_tasks(inner, current_session_id, capture, wake_token.is_none());
+            spawn_local_dictation_tasks(
+                inner,
+                current_session_id,
+                capture,
+                DictationInputSource::Microphone,
+            );
             finish_starting_session(inner, current_session_id).await;
         }
         return Ok(());

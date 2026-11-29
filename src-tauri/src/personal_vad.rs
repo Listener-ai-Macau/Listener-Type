@@ -374,6 +374,8 @@ impl PresenceEndpoint {
 mod windows;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{enrollment_reference, PersonalVadReference, PersonalVadStream, ENCODER_SHA};
+#[cfg(target_os = "windows")]
+pub(crate) use windows::LocalTailPresence;
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) struct PersonalVadStream;

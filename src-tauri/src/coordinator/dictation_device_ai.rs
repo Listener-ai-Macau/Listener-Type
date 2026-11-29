@@ -71,7 +71,11 @@ fn embedded_ble_host_recording_control_context_active(inner: &Arc<Inner>) -> boo
 fn embedded_ble_host_cancel_context_active(inner: &Arc<Inner>) -> bool {
     #[cfg(target_os = "windows")]
     {
-        let session_id = inner.state.lock().session_id;
+        let (session_id, computer_microphone) = {
+            let state = inner.state.lock();
+            (state.session_id, state.computer_microphone)
+        };
+        if computer_microphone { return false; }
         if native_microphone_endpoint_owns(inner, session_id) {
             return false;
         }

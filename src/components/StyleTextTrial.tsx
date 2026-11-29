@@ -13,7 +13,7 @@ import { PoliteEditSuggestions } from './PoliteEditSuggestions';
 import { ProviderSettingsDialog } from './ProviderSettingsDialog';
 import { SUPPORTED_LANGUAGES } from '../lib/types';
 import { LocalTranslationSetup } from './LocalTranslationSetup';
-import { canSuggestChineseSource, localTargetCode, localTranslationErrorKey, localTranslationKey, translationLanguageLabel } from '../lib/localTranslation';
+import { canSuggestChineseSource, localTargetCode, localTranslationErrorKey, localTranslationKey, localTranslationTargets, translationLanguageLabel } from '../lib/localTranslation';
 import type { TranslationEngine, LocalTranslationReadiness, LocalTranslationQuality } from '../lib/localTranslation';
 import { SavedTextDraftsDialog } from './SavedTextDraftsDialog';
 import { BufferedSourceFactError, preserveBufferedSourceFacts, preserveTranslatedSourceFacts } from '../lib/bufferedSourceFacts';
@@ -565,7 +565,8 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
         <select aria-label={t('translation.outputLanguage')} value={translationTarget ?? ''}
           disabled={pending || copying || delivering || draftSaving || styleChangePending || translationPreparing}
           onChange={event => onTranslationTargetChange(event.target.value)}>
-          {SUPPORTED_LANGUAGES.map(language => <option key={language} value={language}>{language}</option>)}
+          {(offline ? localTranslationTargets(SUPPORTED_LANGUAGES) : SUPPORTED_LANGUAGES)
+            .map(language => <option key={language} value={language}>{language}</option>)}
         </select>
       </label>}
       {translationTarget && <>

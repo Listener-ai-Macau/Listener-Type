@@ -929,23 +929,31 @@ pub async fn set_active_asr_provider(
     provider: String,
     expected_provider: Option<String>,
 ) -> Result<(), String> {
-    let provider = crate::asr::local::companion_paraformer::canonical_provider(provider.trim())
+    let provider = crate::asr::local::companion_models::canonical_provider(provider.trim())
         .to_owned();
     if provider.is_empty() {
         return Err("ASR provider id is empty".to_string());
     }
-    let companion = crate::asr::local::companion_paraformer::is_provider(&provider);
-    if companion {
+    let companion = crate::asr::local::companion_models::CompanionModel::from_provider(&provider);
+    if let Some(model) = companion {
         #[cfg(target_os = "windows")]
-        crate::asr::local::companion_paraformer::prepare().await?;
+        {
+            if coord.dictation_phase_for_cli() != crate::coordinator_state::SessionPhase::Idle {
+                return Err("Finish the current dictation before switching the local model.".into());
+            }
+            crate::asr::local::companion_models::prepare_for_selection(model).await?;
+            if coord.dictation_phase_for_cli() != crate::coordinator_state::SessionPhase::Idle {
+                return Err("A dictation started while preparing the model. Try again after it finishes.".into());
+            }
+        }
         #[cfg(not(target_os = "windows"))]
-        return Err("Companion Paraformer Large is only available on Windows".into());
+        return Err(format!("{} is only available on Windows", model.label()));
     }
     {
         let _settings_guard = settings_update_lock().lock();
         let mut prefs = coord.prefs().get();
         if expected_provider.as_deref().is_some_and(|expected| {
-            prefs.active_asr_provider != crate::asr::local::companion_paraformer::canonical_provider(expected)
+            prefs.active_asr_provider != crate::asr::local::companion_models::canonical_provider(expected)
         }) {
             return Err("Recognition settings changed during preparation. The prepared model was not selected; your latest choice is preserved.".into());
         }
@@ -972,9 +980,9 @@ pub async fn set_active_asr_provider(
         coord.release_local_asr_engine();
     }
     #[cfg(target_os = "windows")]
-    if !companion {
+    if companion.is_none() {
         crate::asr::local::punctuation::release_punctuation().await;
-        crate::asr::local::companion_paraformer::release().await;
+        crate::asr::local::companion_models::release().await;
     }
     #[cfg(all(target_os = "windows", feature = "target-speaker-extraction"))]
     crate::asr::content_recovery_assets::prepare_for_preferences(&coord.prefs().get());
@@ -1344,9 +1352,9 @@ async fn validate_bailian_asr_provider() -> Result<(), String> {
 }
 
 fn active_asr_is_keyless_for_validation(provider: &str) -> bool {
-    let provider = crate::asr::local::companion_paraformer::canonical_provider(provider);
+    let provider = crate::asr::local::companion_models::canonical_provider(provider);
     (cfg!(target_os = "macos") && crate::asr::local::is_local_qwen3(provider))
-        || (cfg!(target_os = "windows") && crate::asr::local::companion_paraformer::is_provider(provider))
+        || (cfg!(target_os = "windows") && crate::asr::local::companion_models::is_provider(provider))
 }
 
 async fn validate_asr_transcription(config: &ProviderConfig, model: &str) -> Result<(), String> {

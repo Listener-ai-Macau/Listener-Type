@@ -21,7 +21,7 @@ mod imp {
     use uuid::Uuid;
 
     use super::super::wake_audio::TempWavFile;
-    use super::super::paraformer::ParaformerRuntime;
+    use super::super::paraformer::SherpaOfflineRecognizer;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const HELPER_READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -39,6 +39,7 @@ mod imp {
         pub phonetic_best_window_start: usize,
         pub inference_ms: u64,
         pub transcript_text: Option<String>,
+        pub(crate) activation_text: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +100,8 @@ mod imp {
             inference_ms: u64,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             transcript_text: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            activation_text: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
             error: Option<String>,
         },
         Transcript {
@@ -385,6 +388,7 @@ mod imp {
                     phonetic_best_window_start,
                     inference_ms,
                     transcript_text,
+                    activation_text,
                     error,
                 } if response_id == request_id => {
                     if let Some(error) = error {
@@ -401,6 +405,7 @@ mod imp {
                             phonetic_best_window_start,
                             inference_ms,
                             transcript_text,
+                            activation_text,
                         })
                     }
                 }
@@ -728,7 +733,7 @@ mod imp {
     /// owns relation/length while the better redacted phonetic diagnostic from
     /// either pass is kept. Thus this changes latency, not acceptance policy.
     fn transcribe_wake_evidence(
-        paraformer: &ParaformerRuntime,
+        paraformer: &SherpaOfflineRecognizer,
         wav_path: &std::path::Path,
         phrase: &str,
     ) -> Result<WakeTranscriptEvidence, String> {
@@ -763,7 +768,7 @@ mod imp {
 
     pub fn run_helper() -> i32 {
         let warmup_started = Instant::now();
-        let paraformer = match ParaformerRuntime::load_cached().and_then(|runtime| {
+        let paraformer = match SherpaOfflineRecognizer::load_cached().and_then(|runtime| {
             runtime.warm_up()?;
             Ok(runtime)
         }) {
@@ -814,7 +819,7 @@ mod imp {
                         phrase_relation: evidence.as_ref().map(|value| value.phrase_relation).unwrap_or(crate::wake_phrase::LocalPhraseRelation::Absent),
                         transcript_chars: evidence.as_ref().map_or(0, |value| value.transcript_chars),
                         phonetic_prefix_units: 0, phonetic_suffix_units: 0, phonetic_best_distance: 0, phonetic_best_window_start: 0,
-                        inference_ms: started.elapsed().as_millis() as u64, transcript_text: None, error: transcript.err() }
+                        inference_ms: started.elapsed().as_millis() as u64, transcript_text: None, activation_text: None, error: transcript.err() }
                 },
                 HelperRequest::CompareKeyword { request_id, wav_path, phrase, claimed_end_seconds } => {
                     use sha2::{Digest, Sha256};
@@ -851,6 +856,15 @@ mod imp {
                     );
                     match transcript {
                         Ok(evidence) => {
+                            let activation_text = if matches!(
+                                evidence.phrase_relation,
+                                crate::wake_phrase::LocalPhraseRelation::ExactStart
+                                    | crate::wake_phrase::LocalPhraseRelation::PresentLater,
+                            ) {
+                                crate::transcript_boundary::LocalActivationTextEvidence::from_verifier_text(&evidence.text, &phrase)
+                            } else {
+                                None
+                            };
                             let transcript_text = crate::sensitive_diagnostics::directory(
                                 std::env::var("LISTENER_WAKE_DIAGNOSTIC_DIR").ok(),
                             ).map(|_| evidence.text);
@@ -865,6 +879,7 @@ mod imp {
                                 phonetic_best_window_start: evidence.diagnostics.best_window_start,
                                 inference_ms: started.elapsed().as_millis() as u64,
                                 transcript_text,
+                                activation_text,
                                 error: None,
                             }
                         }
@@ -879,6 +894,7 @@ mod imp {
                             phonetic_best_window_start: 0,
                             inference_ms: started.elapsed().as_millis() as u64,
                             transcript_text: None,
+                            activation_text: None,
                             error: Some(format!("{err:#}")),
                         },
                     }
@@ -1069,20 +1085,25 @@ mod imp {
             let response = HelperResponse::Result {
                 request_id: "request-1".into(),
                 matched: true,
-                phrase_relation: crate::wake_phrase::LocalPhraseRelation::ExactStart,
-                transcript_chars: 4,
+                phrase_relation: crate::wake_phrase::LocalPhraseRelation::PresentLater,
+                transcript_chars: 10,
                 phonetic_prefix_units: 4,
                 phonetic_suffix_units: 4,
                 phonetic_best_distance: 0,
                 phonetic_best_window_start: 0,
                 inference_ms: 123,
                 transcript_text: None,
+                activation_text: Some(crate::transcript_boundary::LocalActivationTextEvidence::from_verifier_text(
+                    "先测试，开始录音，继续说。", "开始录音",
+                ).unwrap()),
                 error: None,
             };
 
             let request_json = serde_json::to_string(&request).unwrap();
             let response_json = serde_json::to_string(&response).unwrap();
             assert!(request_json.contains("开始录音"));
+            assert!(response_json.contains("activation_text"));
+            assert!(!response_json.contains("先测试"));
             assert!(!response_json.contains("开始录音"));
             assert!(!response_json.contains("transcript_text"));
         }
@@ -1199,7 +1220,7 @@ mod imp {
                 std::env::var("LISTENER_WAKE_DIAG_DIR").expect("LISTENER_WAKE_DIAG_DIR"),
             );
             let runtime =
-                super::ParaformerRuntime::load_cached().expect("load cached Paraformer runtime");
+                super::SherpaOfflineRecognizer::load_cached().expect("load cached Paraformer runtime");
             let mut paths = fs::read_dir(dir)
                 .expect("diagnostic directory")
                 .map(|entry| entry.expect("directory entry").path())
@@ -1228,7 +1249,7 @@ mod imp {
                 std::env::var("LISTENER_WAKE_DIAG_DIR").expect("LISTENER_WAKE_DIAG_DIR"),
             );
             let runtime =
-                super::ParaformerRuntime::load_cached().expect("load cached Paraformer runtime");
+                super::SherpaOfflineRecognizer::load_cached().expect("load cached Paraformer runtime");
             let mut paths = fs::read_dir(dir)
                 .expect("diagnostic directory")
                 .map(|entry| entry.expect("directory entry").path())
@@ -1307,7 +1328,7 @@ mod imp {
         }
 
         fn evaluate_local_window(
-            runtime: &super::ParaformerRuntime,
+            runtime: &super::SherpaOfflineRecognizer,
             pcm: &[u8],
             phrase: &str,
             phrase_chars: usize,
@@ -1550,7 +1571,7 @@ mod imp {
             assert!(distances.iter().any(|value| *value >= 1.0));
 
             let runtime =
-                super::ParaformerRuntime::load_cached().expect("load cached Paraformer runtime");
+                super::SherpaOfflineRecognizer::load_cached().expect("load cached Paraformer runtime");
             let mut paths = fs::read_dir(&dir)
                 .expect("matrix directory")
                 .map(|entry| entry.expect("matrix entry").path())

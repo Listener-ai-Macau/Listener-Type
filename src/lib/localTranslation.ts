@@ -1,3 +1,5 @@
+import languageCodes from '../../src-tauri/resources/translation/language-codes.json' with { type: 'json' };
+
 export type TranslationEngine = 'local' | 'cloud';
 export type LocalTranslationQuality = 'standard' | 'enhanced';
 
@@ -8,16 +10,26 @@ export function translationLanguageLabel(language: string, locale: string): stri
     Français: 'fr', Deutsch: 'de', Español: 'es', Italiano: 'it', Português: 'pt',
     Русский: 'ru', 'العربية': 'ar', 'Tiếng Việt': 'vi', 'ไทย': 'th', 'हिन्दी': 'hi',
   };
-  const code = codes[language] ?? (language === 'zh' || language === 'en' ? language : undefined);
+  const code = codes[language] ?? localTargetCode(language);
   if (!code) return language;
   try { return new Intl.DisplayNames([locale], { type: 'language' }).of(code) ?? language; }
   catch { return language; }
 }
 
 export function localTargetCode(language: string): string {
-  if (language === 'English' || language === 'en') return 'en';
-  if (['简体中文', '繁体中文', 'zh'].includes(language)) return 'zh';
-  return '';
+  const value = language.trim();
+  return Object.entries(languageCodes).find(([code, aliases]) =>
+    code === value || aliases.includes(value),
+  )?.[0] ?? '';
+}
+
+export function localTranslationSources(pairs: readonly { source: string }[]): string[] {
+  return Array.from(new Set(pairs.map(pair => pair.source)));
+}
+
+export function localTranslationTargets(existing: readonly string[]): string[] {
+  const listed = new Set(existing.map(localTargetCode));
+  return [...existing, ...Object.keys(languageCodes).filter(code => !listed.has(code))];
 }
 
 // This is a script hint, not language identification: Han also occurs in

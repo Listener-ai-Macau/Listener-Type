@@ -360,8 +360,8 @@ pub(super) fn show_capsule_window_no_activate<R: tauri::Runtime>(
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindowVisible, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        GetWindowLongPtrW, IsWindowVisible, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_EX_TOPMOST,
     };
 
     let Ok(handle) = window.window_handle() else {
@@ -372,6 +372,13 @@ pub(super) fn show_capsule_window_no_activate<R: tauri::Runtime>(
     };
     let hwnd = HWND(raw.hwnd.get() as *mut _);
 
+    // A recording keepalive should recover a hidden or lowered overlay.
+    // Re-showing an already visible topmost window can repaint it every second.
+    if unsafe { IsWindowVisible(hwnd).as_bool() }
+        && unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0
+    {
+        return true;
+    }
     let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     let _ = unsafe {
         SetWindowPos(

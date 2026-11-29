@@ -418,6 +418,7 @@ export interface CloudVoiceprintRecord {
 export interface UserPreferences {
   hotkey: HotkeyBinding;
   dictationHotkey: ShortcutBinding;
+  dictationMouseButton?: 4 | 5 | null;
   defaultMode: PolishMode;
   enabledModes: PolishMode[];
   activeStylePackId: string;

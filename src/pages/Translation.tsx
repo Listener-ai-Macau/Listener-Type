@@ -14,6 +14,7 @@ import { SelectLite } from '../components/ui/SelectLite';
 import { SUPPORTED_LANGUAGES } from '../lib/types';
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import { formatComboLabel } from '../lib/hotkey';
+import { localTranslationTargets } from '../lib/localTranslation';
 import { translationTrialPack } from '../lib/translationTrial';
 import type { UserPreferences } from '../lib/types';
 
@@ -129,7 +130,8 @@ export function Translation() {
 
   const targetOptions = [
     { value: '', label: t('translation.target.disabled') },
-    ...SUPPORTED_LANGUAGES.map(lang => ({ value: lang, label: lang })),
+    ...(prefs.translationEngine === 'local' ? localTranslationTargets(SUPPORTED_LANGUAGES) : SUPPORTED_LANGUAGES)
+      .map(lang => ({ value: lang, label: lang })),
   ];
 
   return (

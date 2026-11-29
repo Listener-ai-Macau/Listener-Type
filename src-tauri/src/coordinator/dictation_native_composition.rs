@@ -23,6 +23,10 @@ pub(super) struct NativeCompositionState {
 }
 
 impl NativeCompositionState {
+    fn has_written(&self, session_id: SessionId) -> bool {
+        self.session_id == Some(session_id) && self.ever_sent
+    }
+
     fn poll(&mut self) {
         use crate::insertion::{PasteReceiptOutcome, PasteReceiptPoll};
         let Some(receipt) = self.receipt.as_mut() else {
@@ -143,8 +147,7 @@ fn native_composition_rendering(
 }
 
 fn native_composition_written(inner: &Arc<Inner>, session_id: SessionId) -> bool {
-    let state = inner.native_composition.lock();
-    state.session_id == Some(session_id) && state.ever_sent
+    inner.native_composition.lock().has_written(session_id)
 }
 
 fn native_composition_diagnostic(inner: &Arc<Inner>, session_id: SessionId) -> serde_json::Value {
@@ -253,66 +256,6 @@ async fn native_composition_update_tick(
         log::info!("[native-composition] draft dispatched session_id={session_id} chars={} confirmed_chars={}",
             rendered.chars().count(), confirmed.chars().count());
     }
-}
-
-#[cfg(target_os = "windows")]
-async fn local_native_editor_preview(inner: &Arc<Inner>, session_id: SessionId, text: &str) {
-    if std::env::var("LISTENER_DISABLE_REVISABLE_EDITOR").as_deref() == Ok("1")
-        || !inner.prefs.get().streaming_insert
-    {
-        return;
-    }
-    let Some(display) = live_delivery_display_text(inner, session_id, text, true) else {
-        return;
-    };
-    if embedded_audio_partial_preview_stability_key(&display).chars().take(2).count() < 2 {
-        return;
-    }
-    let Some(origin) = inner.dictation_clipboard_origin.lock().as_ref()
-        .filter(|(owner, _)| *owner == session_id).map(|(_, ticket)| *ticket)
-    else { return; };
-
-    let inner = Arc::clone(inner);
-    let _ = tokio::task::spawn_blocking(move || {
-        // Hold the draft reservation across the worker request. Finalization
-        // observes a dispatch that already won, or a draft refused after STOP.
-        let mut draft = inner.native_composition.lock();
-        if !local_editor_target_is_listening(&inner, session_id) {
-            return;
-        }
-        if draft.session_id != Some(session_id) {
-            *draft = NativeCompositionState { session_id: Some(session_id), ..Default::default() };
-        }
-        if draft.rendered == display {
-            return;
-        }
-        let shortcut = inner.prefs.get().paste_shortcut;
-        if draft.submit_with(session_id, "", &display, shortcut, |text, shortcut, scope| {
-            let inner = Arc::clone(&inner);
-            crate::insertion::guarded_revisable_session_with_receipt(
-                text, shortcut, scope, origin, move || local_editor_target_is_listening(&inner, session_id),
-            )
-        }) {
-            log::info!("[native-composition] local draft dispatched session_id={session_id} chars={}",
-                display.chars().count());
-        }
-    }).await;
-}
-
-#[cfg(target_os = "windows")]
-fn local_editor_target_is_listening(inner: &Arc<Inner>, session_id: SessionId) -> bool {
-    let focus = {
-        let state = inner.state.lock();
-        if !crate::coordinator_state::editor_delivery_allowed(&state, session_id)
-            || state.phase != SessionPhase::Listening
-        {
-            return false;
-        }
-        state.focus_target
-    };
-    delivery_target_is_current(focus)
-        && focus == crate::insertion::explicit_external_target()
-        && inner.prefs.get().streaming_insert
 }
 
 async fn native_composition_wait(
@@ -495,6 +438,8 @@ mod native_composition_tests {
             outcome: crate::insertion::PasteReceiptOutcome::Confirmed(crate::insertion::PasteReceiptProof::ExactEdit) }).unwrap();
         state.poll();
         assert_eq!(state.confirmed_readbacks, 1);
+        assert!(state.has_written(session));
+        assert!(!state.has_written(crate::coordinator_state::new_session_id()));
         assert!(!state.submit_with(session, "", "Continued body", crate::types::PasteShortcut::CtrlV,
             |_, _, scope| {
                 assert_eq!(scope.previous_body, "是的，就现在先这样子。");
@@ -502,6 +447,7 @@ mod native_composition_tests {
                 PasteSubmission { status: InsertStatus::DeferredNoTarget, receipt: None, range_permission: Permission::Revoked }
             }));
         assert!(state.lost);
+        assert!(state.has_written(session), "losing a draft must still fence fallback appends");
         assert!(!state.submit_with(session, "", "Continued body", crate::types::PasteShortcut::CtrlV,
             |_, _, _| panic!("a revoked written range cannot restart as a new full paste")));
     }

@@ -322,7 +322,7 @@ impl VadRuntime {
         unsafe { (self.detector_reset)(self.vad) };
     }
 
-    fn flush(&self) {
+    pub(crate) fn flush(&self) {
         unsafe { (self.detector_flush)(self.vad) };
     }
 
@@ -339,11 +339,6 @@ impl VadRuntime {
 
     pub(crate) fn detected(&self) -> bool {
         unsafe { (self.detector_detected)(self.vad) != 0 }
-    }
-
-    pub(crate) fn drain_speech_end_ms(&self, base_samples: u64) -> Option<u64> {
-        self.drain_speech_ranges(base_samples).into_iter()
-            .map(|(_, end)| end.saturating_mul(1_000) / SAMPLE_RATE).max()
     }
 
     pub(crate) fn drain_speech_ranges(&self, base_samples: u64) -> Vec<(u64, u64)> {
