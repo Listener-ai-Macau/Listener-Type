@@ -72,14 +72,14 @@ fn guarded_local_transport_retries_when_native_clipboard_is_busy() {
     let holder = std::thread::spawn(move || {
         let window = unsafe { CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"),
             w!("Isolated clipboard holder"), WS_POPUP, 0, 0, 1, 1, None, None, None, None) }.unwrap();
-        unsafe { OpenClipboard(Some(window)) }.expect("hold the private OS clipboard");
+        unsafe { OpenClipboard(window) }.expect("hold the private OS clipboard");
         locked.send(window.0 as usize).unwrap();
         let _ = release_receiver.recv_timeout(Duration::from_secs(10));
         unsafe { CloseClipboard() }.unwrap();
         unsafe { DestroyWindow(window) }.unwrap();
     });
     let holder_window = locked_receiver.recv_timeout(Duration::from_secs(3)).unwrap();
-    assert_eq!(unsafe { GetOpenClipboardWindow() }.0 as usize, holder_window);
+    assert_eq!(unsafe { GetOpenClipboardWindow() }.unwrap().0 as usize, holder_window);
     let attempt = begin_guarded_local_transport("later spoken paragraph", expected, &mut owner, || true);
     let busy_kept_revision = clipboard_revision() == expected.revision;
     release.send(()).unwrap();
