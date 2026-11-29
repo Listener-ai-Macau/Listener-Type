@@ -1966,6 +1966,8 @@ pub(super) struct PauseEarlyDeliveryLedger {
     pub(super) paste_delivered_session: Option<SessionId>,
     /// A submitted Companion phrase uses the guarded append protocol through STOP.
     pub(super) guarded_local_paste_session: Option<SessionId>,
+    /// Words submitted before a pause. The original PCM still owns final text.
+    pub(super) provisional_local_paste_session: Option<SessionId>,
     /// 一次性门诊断：同一会话同一原因只记一行，防止看门狗 20/s 刷屏。
     pub(super) gate_blocked_logged: Option<(SessionId, &'static str)>,
     /// 2026-09-23 tkg 后诊断:tick 首达行(证明看门狗路径活着+当时门状态)。

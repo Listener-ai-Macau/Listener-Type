@@ -1,3 +1,6 @@
+#[path = "dictation_local_live_phrase.rs"]
+mod local_live_phrase;
+
 use crate::asr::local::companion_models::CompanionPreview;
 use crate::asr::local::companion_provider::{FinalSpeechCoverage, LocalPhrasePrefix};
 use crate::asr::volcengine::{LocalSpeechActivityState, LocalSpeechEvidence};
@@ -353,7 +356,7 @@ fn spawn_companion_phrase_delivery(
             let coordinator = Arc::clone(&inner);
             let segment_capture = Arc::clone(&capture);
             let result = tokio::task::spawn_blocking(move || {
-                append_companion_phrase(&coordinator, owner, &segment_capture, start, end, &text, source)
+                append_companion_phrase(&coordinator, owner, &segment_capture, start, end, &text, source, true)
             }).await;
             if matches!(result, Ok(LocalPhraseDispatch::RetryBeforeDispatch)) {
                 delivery.defer(phrase, Instant::now());
@@ -499,7 +502,7 @@ fn admit_local_device_phrase(
 
 fn append_companion_phrase(
     inner: &Arc<Inner>, owner: SessionId, capture: &LocalDictationCapture,
-    start: u64, end: u64, phrase: &str, source: DictationInputSource,
+    start: u64, end: u64, phrase: &str, source: DictationInputSource, sealed: bool,
 ) -> LocalPhraseDispatch {
     use crate::asr::local::companion_provider::join_local_phrases;
     let asr = &capture.asr;
@@ -530,13 +533,30 @@ fn append_companion_phrase(
     let Some(display) = pause_early_display_text(inner, owner, &raw) else {
         return LocalPhraseDispatch::Finished;
     };
-    let (before, _) = pause_early_delivery_session_state(inner, owner);
-    let Some(delta) = display.strip_prefix(&before) else {
+    let (before, delivered_key) = pause_early_delivery_session_state(inner, owner);
+    let provisional = inner.embedded_audio_pause_early_delivery.lock()
+        .provisional_local_paste_session == Some(owner);
+    let delta = display.strip_prefix(&before).map(str::to_owned).or_else(|| {
+        provisional.then(|| pause_early_final_remainder(&display, &before, &delivered_key))
+            .flatten().map(|tail| {
+                if before.ends_with(|ch: char| ch.is_ascii_alphanumeric())
+                    && tail.starts_with(|ch: char| ch.is_ascii_alphanumeric()) {
+                    format!(" {tail}")
+                } else { tail }
+            })
+    });
+    let Some(delta) = delta else {
         return LocalPhraseDispatch::Finished;
     };
     if delta.trim().is_empty() {
+        // An earlier paste request does not by itself certify a new audio
+        // checkpoint. Finalization still sees the original provisional audio.
         return LocalPhraseDispatch::Finished;
     }
+    if !sealed && crate::transcript_boundary::content_key(&delta).chars().count() < 6 {
+        return LocalPhraseDispatch::Finished;
+    }
+    let display = format!("{before}{delta}");
     let key = embedded_audio_partial_preview_stability_key(&display);
     if key.is_empty() {
         return LocalPhraseDispatch::Finished;
@@ -548,7 +568,7 @@ fn append_companion_phrase(
     let guard = Arc::clone(inner);
     let shortcut = inner.prefs.get().paste_shortcut;
     let result = crate::insertion::guarded_local_append_with_receipt(
-        delta, shortcut, crate::insertion::SessionPasteScope {
+        &delta, shortcut, crate::insertion::SessionPasteScope {
             session_id: owner, previous_body: before, replace: false,
             require_owned_append: false,
         }, origin, move || local_editor_target_is_listening(&guard, owner),
@@ -558,12 +578,15 @@ fn append_companion_phrase(
         let mut ledger = inner.embedded_audio_pause_early_delivery.lock();
         ledger.paste_delivered_session = Some(owner);
         ledger.guarded_local_paste_session = Some(owner);
+        ledger.provisional_local_paste_session = (!sealed).then_some(owner);
         drop(ledger);
-        prefix.raw_text = raw;
-        prefix.end_ms = end;
-        let tail_receipt = if inner.prefs.get().owner_activity_only { result.receipt } else { None };
-        asr.watch_tail_receipt(start, end, &prefix.raw_text, Arc::clone(&capture.evidence), tail_receipt);
-        log::info!("[local-dictation] phrase appended session_id={owner} audio_end_ms={end} chars={} status={:?} source={source:?}",
+        if sealed {
+            prefix.raw_text = raw;
+            prefix.end_ms = end;
+            let tail_receipt = if inner.prefs.get().owner_activity_only { result.receipt } else { None };
+            asr.watch_tail_receipt(start, end, &prefix.raw_text, Arc::clone(&capture.evidence), tail_receipt);
+        }
+        log::info!("[local-dictation] phrase appended session_id={owner} audio_end_ms={end} sealed={sealed} chars={} status={:?} source={source:?}",
             delta.chars().count(), result.status);
         LocalPhraseDispatch::Finished
     } else {
@@ -636,6 +659,48 @@ fn spawn_local_dictation_endpoint(
 
 }
 
+async fn try_local_phrase_before_pause(
+    inner: &Arc<Inner>, owner: SessionId, capture: &Arc<LocalDictationCapture>,
+    source: DictationInputSource, start: u64, end: u64, whole: &str,
+    observations: &local_live_phrase::LivePhraseObservations,
+) {
+    if !local_editor_target_is_listening(inner, owner) {
+        return;
+    }
+    let pcm = capture.asr.preview_pcm(end, (end - start) as usize);
+    if pcm.len() != ((end - start) * 32) as usize {
+        return;
+    }
+    let decode = |part: &[u8]| {
+        let current = Arc::clone(inner);
+        crate::asr::local::companion_models::transcribe_live(capture.asr.model, part.to_vec(),
+            local_dictation_transcribe_timeout(), move || local_dictation_is_active(&current, owner))
+    };
+    for cut in local_live_phrase::live_phrase_candidate_cuts(&pcm) {
+        let Ok(CompanionPreview::Decoded(left)) = decode(&pcm[..cut]).await else { return };
+        let Ok(CompanionPreview::Decoded(right)) = decode(&pcm[cut..]).await else { return };
+        let Some(agreement) = observations.agreed_prefix(whole, &left, &right) else { continue };
+        if source == DictationInputSource::EmbeddedBle && start == 0
+            && resolve_first_local_wake_revision(inner, owner, capture, agreement).await
+                == LocalWakeReplayProgress::Pending
+        {
+            return;
+        }
+        // Keep the original PCM in the final decode until the standard
+        // phrase writer independently seals the recording at a real pause.
+        let prefix = crate::asr::local::punctuation::restore_chinese_punctuation(
+            agreement.into(), true,
+        ).await;
+        let session = Arc::clone(inner);
+        let capture = Arc::clone(capture);
+        let end = start + cut as u64 / 32;
+        let _ = tokio::task::spawn_blocking(move || {
+            append_companion_phrase(&session, owner, &capture, start, end, &prefix, source, false)
+        }).await;
+        return;
+    }
+}
+
 fn spawn_local_dictation_preview(
     inner: Arc<Inner>,
     owner: SessionId,
@@ -646,6 +711,7 @@ fn spawn_local_dictation_preview(
         let mut previous_end = 0;
         let mut previous_text = String::new();
         let mut sealed_preview = LocalPhrasePrefix::default();
+        let mut observations = local_live_phrase::LivePhraseObservations::default();
         while local_dictation_is_active(&inner, owner) {
             tokio::time::sleep(Duration::from_millis(120)).await;
             if !local_dictation_is_active(&inner, owner) {
@@ -655,8 +721,10 @@ fn spawn_local_dictation_preview(
             let Some(end) = local_preview_end_ms(evidence, previous_end) else {
                 continue;
             };
+            let mut starts_at_committed_audio = false;
             if let Ok(committed) = capture.asr.local_phrase_prefix.try_lock() {
                 advance_local_preview_checkpoint(&mut sealed_preview, &committed, end);
+                starts_at_committed_audio = sealed_preview.end_ms == committed.end_ms;
             }
             if sealed_preview.end_ms >= end {
                 continue;
@@ -690,26 +758,33 @@ fn spawn_local_dictation_preview(
             if !segment_complete && text.trim().is_empty() {
                 continue;
             }
-            let text = crate::asr::local::punctuation::restore_chinese_punctuation(text, true).await;
+            let audio_start = sealed_preview.end_ms;
+            let candidate_source = (starts_at_committed_audio && !segment_complete
+                && evidence.state == LocalSpeechActivityState::Speech
+                && observations.observe(audio_start, end, &text)).then(|| text.clone());
+            let preview_text = crate::asr::local::punctuation::restore_chinese_punctuation(text, true).await;
             if !local_dictation_is_active(&inner, owner) {
                 break;
             }
-            let text = crate::asr::local::companion_provider::join_local_phrases(&sealed_preview.raw_text, &text);
+            let text = crate::asr::local::companion_provider::join_local_phrases(
+                &sealed_preview.raw_text, &preview_text,
+            );
             if segment_complete {
                 sealed_preview.raw_text.clone_from(&text);
                 sealed_preview.end_ms = decoded_end;
             }
-            if text.is_empty() || text == previous_text {
-                continue;
-            }
-            // Preview is presentation only. Both input sources use the
-            // settled-phrase writer for edits to the active document.
-            if update_embedded_audio_visual_preview(&inner, owner, text.clone()) {
+            if !text.is_empty() && text != previous_text
+                && update_embedded_audio_visual_preview(&inner, owner, text.clone())
+            {
                 log::info!(
                     "[local-dictation] preview source={source:?} session_id={owner} audio_ms={end} decoded_ms={decoded_ms} engine={}",
                     capture.asr.model.provider_id()
                 );
                 previous_text = text;
+            }
+            if let Some(candidate_source) = candidate_source {
+                try_local_phrase_before_pause(&inner, owner, &capture, source, audio_start,
+                    end, &candidate_source, &observations).await;
             }
         }
     });

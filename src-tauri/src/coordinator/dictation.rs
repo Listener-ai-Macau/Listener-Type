@@ -4341,8 +4341,11 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     // 丢失也绝不允许终稿整段重贴（2026-09-23 用户实锤"一毛一样粘贴两次"）。
     let pause_early_sticky = pause_early_ever_delivered(inner, current_session_id);
     let pause_early_paste = pause_early_paste_delivered(inner, current_session_id);
-    let guarded_local_paste = inner.embedded_audio_pause_early_delivery.lock()
-        .guarded_local_paste_session == Some(current_session_id);
+    let (guarded_local_paste, provisional_local_paste) = {
+        let ledger = inner.embedded_audio_pause_early_delivery.lock();
+        (ledger.guarded_local_paste_session == Some(current_session_id),
+         ledger.provisional_local_paste_session == Some(current_session_id))
+    };
     let pause_early_source_key = pause_early_delivery_source_key(inner, current_session_id);
     let pause_early_raw_consumption = pause_early_committed_body_consumption(inner, current_session_id);
     let pause_early_delivered = take_pause_early_delivery(inner, current_session_id);
@@ -4410,15 +4413,25 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     // be identified, do not silently leave only the early prefix on screen.
     // The existing clipboard worker may replace it with the final body only
     // after proving that this session still owns that exact editor range.
+    // A local phrase shown during continuous speech did not consume PCM.
+    // If the authoritative replay revises it, use the same owned-range
+    // terminal transaction, never a second paste at the current cursor.
+    let local_preview_revised = local_microphone_dictation && provisional_local_paste
+        && crate::transcript_boundary::content_key(&polished)
+            == crate::transcript_boundary::content_key(&raw.text)
+        && pause_early_outcome.as_ref().is_some_and(|(display, _, _)|
+            !display.is_empty()
+                && pause_early_final_remainder(&raw.text, display, &pause_early_source_key).is_none());
     let unresolved_owned_replacement = cfg!(target_os = "windows")
-        && !guarded_local_paste
+        && (!guarded_local_paste || local_preview_revised)
         && source_supplement.is_none()
         && should_attempt_owned_final_replacement(
-            pause_early_final_clean,
+            pause_early_final_clean || local_preview_revised,
             pause_early_paste,
             mode == PolishMode::Raw && !raw_uses_llm && !translation_active,
-            skip_dispatch && pause_early_outcome.as_ref().is_some_and(|(display, remainder, recovery)|
-                !display.is_empty() && remainder.is_none() && recovery.is_none()),
+            local_preview_revised || (skip_dispatch && pause_early_outcome.as_ref().is_some_and(
+                |(display, remainder, recovery)|
+                    !display.is_empty() && remainder.is_none() && recovery.is_none())),
             native_source_covered,
             already_streamed || streaming_composition_active(inner, current_session_id)
                 || streaming_composition_contaminated(inner, current_session_id),
