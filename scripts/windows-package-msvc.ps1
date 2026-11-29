@@ -423,15 +423,24 @@ function Stage-LocalModelForBundle {
     $extendedGraph = $true
   }
   New-Item -ItemType Directory -Path $modelRoot | Out-Null
-  $script:stagedLocalModelRoots += $modelRoot
+  $stagedFiles = [System.Collections.Generic.List[string]]::new()
+  $script:stagedLocalModelRoots += @{ Root = $modelRoot; Files = $stagedFiles }
   foreach ($file in $Source.Assets.files.PSObject.Properties) {
-    Copy-Item -LiteralPath (Join-Path $Source.Directory $file.Name) -Destination (Join-Path $modelRoot $file.Name)
+    $destination = Join-Path $modelRoot $file.Name
+    $stagedFiles.Add($destination)
+    Copy-Item -LiteralPath (Join-Path $Source.Directory $file.Name) -Destination $destination
   }
   if ($extendedGraph) {
-    [IO.File]::WriteAllText((Join-Path $modelRoot "cpu-extended.conf"), "GraphOptimizationLevel=2")
+    $options = Join-Path $modelRoot "cpu-extended.conf"
+    $stagedFiles.Add($options)
+    [IO.File]::WriteAllText($options, "GraphOptimizationLevel=2")
   }
-  Copy-Item -LiteralPath (Join-Path $tauriRoot $Source.Assets.license) -Destination (Join-Path $modelRoot "LICENSE.txt")
-  [IO.File]::WriteAllLines((Join-Path $modelRoot "NOTICE.txt"), [string[]]$Source.Assets.notice)
+  $license = Join-Path $modelRoot "LICENSE.txt"
+  $stagedFiles.Add($license)
+  Copy-Item -LiteralPath (Join-Path $tauriRoot $Source.Assets.license) -Destination $license
+  $notice = Join-Path $modelRoot "NOTICE.txt"
+  $stagedFiles.Add($notice)
+  [IO.File]::WriteAllLines($notice, [string[]]$Source.Assets.notice)
   Write-Host "[ok] Staged verified $($Source.Id) files for the installer."
   return "$relative/*"
 }
@@ -1024,11 +1033,11 @@ try {
   if ($script:companionBundleOverride) {
     Remove-Item -LiteralPath $script:companionBundleOverride -Force -ErrorAction SilentlyContinue
   }
-  foreach ($localModelRoot in $script:stagedLocalModelRoots) {
-    foreach ($name in @("model.int8.onnx", "tokens.txt", "LICENSE.txt", "NOTICE.txt")) {
-      Remove-Item -LiteralPath (Join-Path $localModelRoot $name) -Force -ErrorAction SilentlyContinue
+  foreach ($stagedModel in $script:stagedLocalModelRoots) {
+    foreach ($file in $stagedModel.Files) {
+      Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
     }
-    [IO.Directory]::Delete($localModelRoot, $false)
+    [IO.Directory]::Delete($stagedModel.Root, $false)
   }
   if ($null -eq $previousReleaseBuild) {
     Remove-Item Env:VITE_APP_BUILD_NUMBER -ErrorAction SilentlyContinue
