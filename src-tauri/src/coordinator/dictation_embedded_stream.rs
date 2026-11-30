@@ -2514,11 +2514,8 @@ impl EmbeddedStreamingDictation {
                     "accepted-terminal-continuation",
                     &candidate.pcm,
                 );
-                if candidate.voice_action == crate::voice_command::VoiceAction::Question {
-                    super::qa_voice_capture::reset_voice_conversation(inner);
-                }
-                let continuation_requested = match super::request_embedded_ble_recording_start_for_action(
-                    inner, "terminal_wake_body_continuation", candidate.voice_action,
+                let continuation_requested = match super::request_embedded_ble_terminal_wake_start(
+                    inner, candidate.voice_action,
                 )
                 .await
                 {
@@ -2534,7 +2531,11 @@ impl EmbeddedStreamingDictation {
                         true
                     }
                     Err(err) => {
-                        discard_terminal_wake_continuation(inner);
+                        let mut slot = inner.embedded_audio_terminal_wake_continuation.lock();
+                        if slot.as_ref().is_some_and(|continuation| continuation.session_id.is_none()) {
+                            *slot = None;
+                        }
+                        drop(slot);
                         let _ = inner
                             .recording_lifecycle
                             .lock()

@@ -6406,6 +6406,45 @@ async fn device_translation_mode_is_bound_at_microphone_start_not_after_await() 
 }
 
 #[tokio::test]
+async fn terminal_listener_wake_cannot_attach_to_an_existing_capture() {
+    let coordinator = Coordinator::new();
+    let inner = &coordinator.inner;
+    let active = install_embedded_ble_listener_cancel(inner, 1);
+    mark_embedded_ble_listener_ready(inner, &active);
+
+    for (phase, computer_microphone) in [
+        (SessionPhase::Starting, true),
+        (SessionPhase::Listening, true),
+        (SessionPhase::Listening, false),
+    ] {
+        let owner = new_session_id();
+        {
+            let mut state = inner.state.lock();
+            state.session_id = owner;
+            state.phase = phase;
+            state.computer_microphone = computer_microphone;
+        }
+        let before = embedded_ble_session_actor_history(inner).len();
+        let result = request_embedded_ble_terminal_wake_start(
+            inner, crate::voice_command::VoiceAction::Dictation,
+        ).await;
+
+        assert!(result.is_err());
+        assert_eq!(embedded_ble_session_actor_history(inner).len(), before);
+        assert!(inner.embedded_audio_automatic_wake_guard.lock().is_none());
+        if computer_microphone {
+            assert!(request_embedded_ble_recording_start_from_host(inner, "test_late_ble_start")
+                .await.is_err());
+            assert_eq!(embedded_ble_session_actor_history(inner).len(), before);
+        }
+        let state = inner.state.lock();
+        assert_eq!(state.session_id, owner);
+        assert_eq!(state.phase, phase);
+        assert_eq!(state.computer_microphone, computer_microphone);
+    }
+}
+
+#[tokio::test]
 async fn device_translation_rechecks_admission_at_both_source_boundaries() {
     let coordinator = Coordinator::new();
     force_embedded_ble_input_for_test(&coordinator);

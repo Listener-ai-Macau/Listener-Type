@@ -1779,17 +1779,40 @@ async fn request_embedded_ble_recording_start_with_translation(
     translation: bool,
 ) -> Result<SessionId, String> {
     request_embedded_ble_recording_start_for_action_with_translation(
-        inner, reason, translation, crate::voice_command::VoiceAction::Dictation).await
+        inner, reason, translation, crate::voice_command::VoiceAction::Dictation,
+        EmbeddedRecordingStart::Explicit,
+    ).await
 }
 
 async fn request_embedded_ble_recording_start_for_action(
     inner: &Arc<Inner>, reason: &'static str, action: crate::voice_command::VoiceAction,
 ) -> Result<SessionId, String> {
-    request_embedded_ble_recording_start_for_action_with_translation(inner, reason, false, action).await
+    request_embedded_ble_recording_start_for_action_with_translation(
+        inner, reason, false, action, EmbeddedRecordingStart::Explicit,
+    ).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmbeddedRecordingStart {
+    Explicit,
+    TerminalWake,
+}
+
+async fn request_embedded_ble_terminal_wake_start(
+    inner: &Arc<Inner>,
+    action: crate::voice_command::VoiceAction,
+) -> Result<SessionId, String> {
+    request_embedded_ble_recording_start_for_action_with_translation(
+        inner, "terminal_wake_body_continuation", false, action, EmbeddedRecordingStart::TerminalWake,
+    ).await
 }
 
 async fn request_embedded_ble_recording_start_for_action_with_translation(
-    inner: &Arc<Inner>, reason: &'static str, translation: bool, action: crate::voice_command::VoiceAction,
+    inner: &Arc<Inner>,
+    reason: &'static str,
+    translation: bool,
+    action: crate::voice_command::VoiceAction,
+    start: EmbeddedRecordingStart,
 ) -> Result<SessionId, String> {
     if action == crate::voice_command::VoiceAction::Question {
         ensure_qa_service_setup()?;
@@ -1832,7 +1855,14 @@ async fn request_embedded_ble_recording_start_for_action_with_translation(
                 started
             }
             SessionPhase::Starting | SessionPhase::Listening => {
-                if state.voice_action != action { return Err("qa_dictation_busy".into()); }
+                // A late firmware wake must not attach its microphone to the
+                // native recorder's session. Its native STOP has no BLE owner.
+                if state.computer_microphone {
+                    return Err("Listener recording start conflicts with an active computer microphone session".into());
+                }
+                if start == EmbeddedRecordingStart::TerminalWake || state.voice_action != action {
+                    return Err("qa_dictation_busy".into());
+                }
                 state.session_id
             }
             phase => {
@@ -1843,7 +1873,16 @@ async fn request_embedded_ble_recording_start_for_action_with_translation(
         }
     };
 
+    let terminal_wake_continuation = start == EmbeddedRecordingStart::TerminalWake;
+    if terminal_wake_continuation && !dictation::bind_terminal_wake_continuation_session(inner, session_id) {
+        transition_pipeline_error_if_session_matches(inner, session_id);
+        return Err("Listener wake continuation is no longer available".into());
+    }
+
     if action == crate::voice_command::VoiceAction::Question {
+        if terminal_wake_continuation {
+            qa_voice_capture::reset_voice_conversation(inner);
+        }
         qa_voice_capture::begin_card(inner, session_id);
     } else if inner.qa_state.lock().panel_visible {
         close_qa_panel(inner);
@@ -1854,8 +1893,6 @@ async fn request_embedded_ble_recording_start_for_action_with_translation(
         Some(session_id),
         format!("host start requested reason={reason}"),
     );
-    let terminal_wake_continuation =
-        dictation::bind_terminal_wake_continuation_session(inner, session_id);
     // Host hotkey and CLI starts need the same hidden-candidate takeover as
     // the physical key path. Otherwise TOGGLE promotes on firmware while
     // Type keeps verifying (and eventually rejects) that manual recording.

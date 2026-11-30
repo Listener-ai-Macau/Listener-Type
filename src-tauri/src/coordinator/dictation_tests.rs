@@ -10440,6 +10440,30 @@ fn terminal_wake_body_route_precedes_voice_activation_candidate_classification()
     assert!(route < classify);
 }
 
+#[tokio::test]
+async fn terminal_listener_wake_from_idle_claims_and_binds_a_fresh_owner() {
+    let coordinator = Coordinator::new();
+    let inner = &coordinator.inner;
+    let active = super::super::install_embedded_ble_listener_cancel(inner, 1);
+    super::super::mark_embedded_ble_listener_ready(inner, &active);
+    let before = inner.state.lock().session_id;
+    assert!(super::stage_terminal_wake_continuation_at(
+        inner, vec![7; 32_000], 0.8, "开始录音".into(), true, Instant::now(),
+    ));
+
+    let owner = super::super::request_embedded_ble_terminal_wake_start(
+        inner, crate::voice_command::VoiceAction::Dictation,
+    ).await.unwrap();
+
+    assert_ne!(owner, before);
+    assert_eq!(super::terminal_wake_continuation_waiting_for_audio(inner), Some(owner));
+    assert!(inner.embedded_audio_automatic_wake_guard.lock()
+        .as_ref().is_some_and(|guard| guard.session_id == owner));
+    assert!(embedded_ble_session_actor_history(inner).iter().any(|event|
+        event.command == EmbeddedBleSessionActorCommand::StartCommand
+            && event.session_id == Some(owner)));
+}
+
 #[test]
 fn terminal_wake_body_guard_is_bound_before_recording_capsule_emit() {
     let source = include_str!("hotkey_device_runtime.rs");
