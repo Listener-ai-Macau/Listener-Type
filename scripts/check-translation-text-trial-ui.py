@@ -4,6 +4,7 @@ Headless actual React with isolated IPC fixtures; not native cloud translation.
 import argparse,json,re,datetime
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
+from listener_ui_select import select_option
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True);a=p.parse_args();checks=[]
 with sync_playwright() as pw:
  browser=pw.chromium.launch(headless=True,channel='msedge')
@@ -34,8 +35,8 @@ with sync_playwright() as pw:
   def close_trial():page.locator('dialog[open]').get_by_role('button',name='Close',exact=True).first.click()
   def request_count():return page.evaluate("window.__translationCalls.filter(x=>x.cmd==='try_translation_text').length")
   open_trial();source='明天下午三点开会，请带上产品样品。';page.locator('.ol-style-trial-input').fill(source)
-  page.get_by_role('combobox',name='What would you like to do?',exact=True).select_option('translate')
-  page.get_by_role('combobox',name='Translate output to',exact=True).select_option('English');page.get_by_role('combobox',name='Translation method',exact=True).select_option('cloud')
+  select_option(page.get_by_role('combobox',name='What would you like to do?',exact=True), 'translate')
+  select_option(page.get_by_role('combobox',name='Translate output to',exact=True), 'English');select_option(page.get_by_role('combobox',name='Translation method',exact=True), 'cloud')
   expect(page.locator('.ol-style-trial-input')).to_have_value(source);assert request_count()==0
   checks.append('Selecting English retains draft and does not call a service')
   expect(page.locator('[data-style-trial-service-notice]')).to_be_visible()
@@ -48,11 +49,11 @@ with sync_playwright() as pw:
   assert not page.evaluate("window.__translationCalls.some(x=>['insert_style_trial_result','copy_style_trial_result','save_text_draft','set_active_style_pack','set_selected_device_key_profile'].includes(x.cmd))")
   checks.append('No automatic insertion, copying, saving, style activation or device write')
   page.locator('[data-text-options-panel] > summary').click()
-  page.get_by_role('combobox',name='Translate output to',exact=True).select_option('日本語');page.get_by_role('button',name='Translate',exact=True).click();page.wait_for_function('window.__pendingTranslation.length===1');close_trial();open_trial()
+  select_option(page.get_by_role('combobox',name='Translate output to',exact=True), '日本語');page.get_by_role('button',name='Translate',exact=True).click();page.wait_for_function('window.__pendingTranslation.length===1');close_trial();open_trial()
   page.evaluate('window.__pendingTranslation.shift()()');expect(page.locator('.ol-style-trial-result-editor')).to_have_count(0)
   checks.append('Closed workspace cannot accept a delayed translation result into its replacement')
-  page.get_by_role('combobox',name='What would you like to do?',exact=True).select_option('translate')
-  page.get_by_role('combobox',name='Translate output to',exact=True).select_option('English');page.get_by_role('combobox',name='Translation method',exact=True).select_option('cloud');page.evaluate('window.__authFailure=true');page.get_by_role('button',name='Translate',exact=True).click()
+  select_option(page.get_by_role('combobox',name='What would you like to do?',exact=True), 'translate')
+  select_option(page.get_by_role('combobox',name='Translate output to',exact=True), 'English');select_option(page.get_by_role('combobox',name='Translation method',exact=True), 'cloud');page.evaluate('window.__authFailure=true');page.get_by_role('button',name='Translate',exact=True).click()
   expect(page.locator('dialog[open] [role=alert]')).to_contain_text('rejected its credentials');expect(page.locator('.ol-style-trial-input')).to_have_value(source);expect(page.locator('.ol-style-trial-result-editor')).to_have_count(0)
   checks.append('401 is visible and keeps the source; no fake successful raw translation')
   close_trial();page.evaluate('window.__authFailure=false');open_trial()
@@ -67,13 +68,13 @@ with sync_playwright() as pw:
   assert not any(x['cmd'].startswith('try_') or x['cmd'] in {'save_text_draft','copy_style_trial_result','insert_style_trial_result'} for x in new_calls)
   expect(page.get_by_label('Result text',exact=True)).to_have_count(0)
   checks.append('explicit continuation carries the exact edited Unicode/newline result and labelled previous source, without automatic processing/save/copy or a stale current result')
-  page.get_by_role('combobox',name='Translation method',exact=True).select_option('cloud');page.get_by_role('button',name='Translate',exact=True).click()
+  select_option(page.get_by_role('combobox',name='Translation method',exact=True), 'cloud');page.get_by_role('button',name='Translate',exact=True).click()
   page.wait_for_function('window.__pendingTranslation.length===1');page.evaluate('window.__pendingTranslation.shift()()')
   expect(page.locator('[data-translation-refine-hint]')).to_contain_text('does not compare it with the original')
   out=page.get_by_label('Result text',exact=True);out.fill('x'*4001)
   next_step=page.get_by_role('button',name='Refine this translation…',exact=True);expect(next_step).to_be_disabled();expect(out).to_have_value('x'*4001)
   edited='Reviewed English — 条件😀\nDo not add a promise.';out.fill(edited);before=page.evaluate('window.__translationCalls.length');next_step.click()
-  expect(page.get_by_role('combobox',name='What would you like to do?',exact=True)).to_have_value('text');expect(page.locator('.ol-style-trial-input')).to_have_value(edited)
+  expect(page.get_by_role('combobox',name='What would you like to do?',exact=True)).to_have_attribute('value', 'text');expect(page.locator('.ol-style-trial-input')).to_have_value(edited)
   expect(previous.locator('pre').first).to_have_text(edited);expect(previous.locator('details')).to_have_attribute('open','');expect(previous.locator('pre').nth(1)).to_be_visible();expect(previous.locator('pre').nth(1)).to_have_text(reviewed)
   expect(page.locator('[data-translation-refine-hint]')).to_contain_text('does not compare it with the original')
   assert not any(x['cmd'].startswith('try_') or x['cmd']=='save_text_draft' for x in page.evaluate('window.__translationCalls')[before:])

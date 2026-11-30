@@ -3,6 +3,7 @@ import argparse, json, re, subprocess, uuid
 from datetime import datetime
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from listener_ui_select import select_option
 
 p=argparse.ArgumentParser()
 p.add_argument('--url',required=True)
@@ -52,7 +53,7 @@ with sync_playwright() as pw:
         # comparison missed that extra content pushing the active draft downward.
         for style in ('light','structured','formal','raw'):
             name='rawReturn' if style=='raw' else style
-            dialog.get_by_role('combobox',name='Trial style').select_option('builtin.'+style)
+            select_option(dialog.get_by_role('combobox',name='Trial style'), 'builtin.'+style)
             expect(dialog.get_by_role('status')).to_contain_text('Checking trial availability')
             capture(name+'Checking')
             page.evaluate('window.__resolveLayout({available:true,requiresTextService:'+str(style!='raw').lower()+',textServiceConfigured:true})')

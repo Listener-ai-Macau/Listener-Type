@@ -2,6 +2,7 @@
 import argparse,json,re
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
+from listener_ui_select import select_option
 p=argparse.ArgumentParser();p.add_argument('--url',required=True);p.add_argument('--report',required=True,type=Path);p.add_argument('--baseline',action='store_true');a=p.parse_args();checks=[]
 a.report.parent.mkdir(parents=True,exist_ok=True)
 with sync_playwright() as pw:
@@ -27,7 +28,7 @@ with sync_playwright() as pw:
    for width,height,zoom in [(1280,800,1),(760,800,1),(500,700,1),(1280,1000,1.25)]:
     page.set_viewport_size({'width':width,'height':height})
     page.evaluate("z=>{document.body.style.zoom=String(z);document.documentElement.style.setProperty('--ol-font-scale',String(z));}",zoom)
-    action.focus();action.select_option('sendShortcut');action.select_option('pasteTemplate')
+    action.focus();select_option(action, 'sendShortcut');select_option(action, 'pasteTemplate')
     details=d.locator('.ol-device-layout-action-details');expect(details.locator('textarea')).to_be_visible()
     geometry=d.evaluate("""e=>{const r=e.querySelector('.ol-device-layout-action-details').getBoundingClientRect(),h=e.querySelector('.ol-device-layout-nav').getBoundingClientRect(),f=e.querySelector('.ol-device-layout-footer').getBoundingClientRect();return {top:r.top,bottom:r.bottom,visibleTop:h.bottom,visibleBottom:f.top,actionKeepsFocus:document.activeElement===e.querySelector('select[aria-label=\"Action\"]')};}""")
     assert geometry['top']>=geometry['visibleTop']-1 and geometry['bottom']<=geometry['visibleBottom']+1,geometry

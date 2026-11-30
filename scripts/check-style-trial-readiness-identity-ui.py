@@ -12,6 +12,7 @@ import subprocess
 import uuid
 
 from playwright.sync_api import expect, sync_playwright
+from listener_ui_select import select_option
 
 p = argparse.ArgumentParser()
 p.add_argument('--url', required=True)
@@ -44,7 +45,7 @@ window.__fixture=(cmd,args,mock)=>{
   if(cmd!=='get_style_text_trial_readiness') return mock();
   const dialog=document.querySelector('dialog.ol-style-trial');
   if(dialog)window.__transitions.push({requested:args.stylePackId,
-    selected:dialog.querySelector('select:has(option[value="builtin.light"])')?.value,
+    selected:dialog.querySelector('button[role="combobox"][aria-label="Trial style"]')?.value,
     notice:dialog.querySelector('[data-style-trial-service-notice]')?.textContent,
     submitEnabled:![...dialog.querySelectorAll('button')].find(b=>/^(?:Try this text|Process text|Generate draft|Preparing…)$/.test(b.textContent))?.disabled});
   if(!window.__delay)return {available:true,requiresTextService:false,textServiceConfigured:false};
@@ -74,7 +75,7 @@ window.__fixture=(cmd,args,mock)=>{
         expect(run).to_be_enabled()
         raw_notice = dialog.locator('[data-style-trial-service-notice]').inner_text()
         page.evaluate('window.__delay=true; window.__transitions=[]')
-        dialog.get_by_role('combobox', name='Trial style', exact=True).select_option('builtin.light')
+        select_option(dialog.get_by_role('combobox', name='Trial style', exact=True), 'builtin.light')
         page.wait_for_function('window.__pending.length===1')
         transition = page.evaluate('window.__transitions.at(-1)')
         report['rawNotice'] = raw_notice
@@ -88,7 +89,7 @@ window.__fixture=(cmd,args,mock)=>{
             expect(run).to_be_disabled()
             # Switching before the Light lookup returns must not let its late
             # result grant a service-dependent style eligibility or local label.
-            dialog.get_by_role('combobox', name='Trial style', exact=True).select_option('builtin.formal')
+            select_option(dialog.get_by_role('combobox', name='Trial style', exact=True), 'builtin.formal')
             page.wait_for_function('window.__pending.length===2')
             page.evaluate('window.__pending[0].resolve({available:true,requiresTextService:false,textServiceConfigured:false})')
             expect(run).to_be_disabled()

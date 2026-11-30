@@ -2,6 +2,7 @@
 import argparse,json,re
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
+from listener_ui_select import option_labels, select_option
 p=argparse.ArgumentParser();p.add_argument('--url',required=True);p.add_argument('--report',required=True,type=Path);a=p.parse_args();checks=[]
 with sync_playwright() as pw:
  b=pw.chromium.launch(headless=True,channel='msedge')
@@ -15,19 +16,19 @@ with sync_playwright() as pw:
   page.get_by_role('button',name='Tools',exact=True).click();expect(page.get_by_role('heading',name='Tools',exact=True)).to_be_visible();page.locator('details').last.locator('summary').click()
   page.get_by_role('button',name='Design your keys',exact=True).click();d=page.get_by_role('dialog')
   expect(d).to_be_visible();expect(d.get_by_label('Layout name')).to_have_value('');expect(d.get_by_role('button',name='Save layout',exact=True)).to_be_disabled()
-  d.get_by_label('Layout name').fill('Support replies');d.get_by_label('Action',exact=True).select_option('pasteTemplate');d.get_by_label('Text to paste').fill('Thanks for the report. Could you send the order number?')
+  d.get_by_label('Layout name').fill('Support replies');select_option(d.get_by_label('Action',exact=True), 'pasteTemplate');d.get_by_label('Text to paste').fill('Thanks for the report. Could you send the order number?')
   d.get_by_role('button',name='Close',exact=True).click();expect(d.get_by_role('alert')).to_contain_text('unsaved changes');d.get_by_role('button',name='Keep editing',exact=True).click();expect(d.get_by_label('Text to paste')).to_have_value('Thanks for the report. Could you send the order number?');checks.append('unsaved close asks without losing text')
   page.evaluate("window.__layoutSaveError='device_layout_stale'");d.get_by_role('button',name='Save layout',exact=True).click();expect(d.get_by_role('status')).to_contain_text('changed elsewhere');expect(d.get_by_label('Layout name')).to_have_value('Support replies');checks.append('failed save preserves draft and explains stale revision')
   page.evaluate("window.__layoutSaveError=''");d.get_by_role('button',name='Save layout',exact=True).click();expect(d.get_by_role('status')).to_contain_text('No device was changed');d.get_by_role('button',name='Close',exact=True).click()
-  page.get_by_role('button',name='Design your keys',exact=True).click();d.get_by_label('Saved layouts').select_option(label='Support replies');expect(d.get_by_label('Text to paste')).to_have_value('Thanks for the report. Could you send the order number?');checks.append('saved phrase layout reopens with its name and body')
+  page.get_by_role('button',name='Design your keys',exact=True).click();select_option(d.get_by_label('Saved layouts'), label='Support replies');expect(d.get_by_label('Text to paste')).to_have_value('Thanks for the report. Could you send the order number?');checks.append('saved phrase layout reopens with its name and body')
   first=page.evaluate("window.__layoutCalls.filter(x=>x.cmd==='save_local_device_layout').at(-1).args");assert first['profile']['deviceCustomKeys']['key2']['shortcut']=={'primary':'C','modifiers':['ctrl']}
   assert not d.get_by_role('button',name='Apply to current device').count();checks.append('Overview local library cannot write or apply to an unspecified device')
-  d.get_by_role('button',name='New layout',exact=True).click();d.get_by_label('Layout name').fill('Review');d.get_by_label('Shortcut key').select_option('K');d.get_by_label('ctrl',exact=True).check();d.get_by_role('button',name='Save layout',exact=True).click();expect(d.get_by_role('status')).to_contain_text('Saved on this computer')
-  d.get_by_label('Saved layouts').select_option(label='Support replies');expect(d.get_by_label('Text to paste')).to_contain_text('order number');d.get_by_label('Saved layouts').select_option(label='Review');expect(d.get_by_label('Shortcut key')).to_have_value('K');expect(d.get_by_label('ctrl',exact=True)).to_be_checked();checks.append('two independent saved layouts keep separate text and shortcuts')
-  d.get_by_role('button',name='Delete layout',exact=True).click();expect(d.get_by_role('alert')).to_contain_text('Delete “Review”');d.get_by_role('button',name='Continue',exact=True).click();expect(d.get_by_label('Saved layouts').locator('option')).to_have_count(2);checks.append('explicit deletion leaves the other layout')
+  d.get_by_role('button',name='New layout',exact=True).click();d.get_by_label('Layout name').fill('Review');select_option(d.get_by_label('Shortcut key'), 'K');d.get_by_label('ctrl',exact=True).check();d.get_by_role('button',name='Save layout',exact=True).click();expect(d.get_by_role('status')).to_contain_text('Saved on this computer')
+  select_option(d.get_by_label('Saved layouts'), label='Support replies');expect(d.get_by_label('Text to paste')).to_contain_text('order number');select_option(d.get_by_label('Saved layouts'), label='Review');expect(d.get_by_label('Shortcut key')).to_have_attribute('value', 'K');expect(d.get_by_label('ctrl',exact=True)).to_be_checked();checks.append('two independent saved layouts keep separate text and shortcuts')
+  d.get_by_role('button',name='Delete layout',exact=True).click();expect(d.get_by_role('alert')).to_contain_text('Delete “Review”');d.get_by_role('button',name='Continue',exact=True).click();assert len(option_labels(d.get_by_label('Saved layouts'))) == 2;checks.append('explicit deletion leaves the other layout')
   d.get_by_role('button',name='Close',exact=True).click();page.evaluate('window.__layoutListError=true');page.get_by_role('button',name='Design your keys',exact=True).click();expect(d.get_by_role('alert')).to_contain_text('kept unchanged');d.get_by_label('Layout name').fill('Do not overwrite');expect(d.get_by_role('button',name='Save layout',exact=True)).to_be_disabled();checks.append('unreadable library blocks overwrite while keeping editor available')
   page.evaluate('window.__layoutListError=false');d.get_by_role('button',name='Retry',exact=True).click();expect(d.get_by_role('alert')).to_have_count(0)
-  d.get_by_role('button',name='Close',exact=True).click();d.get_by_role('button',name='Continue',exact=True).click();page.get_by_role('button',name='Design your keys',exact=True).click();d.get_by_label('Saved layouts').select_option(label='Support replies')
+  d.get_by_role('button',name='Close',exact=True).click();d.get_by_role('button',name='Continue',exact=True).click();page.get_by_role('button',name='Design your keys',exact=True).click();select_option(d.get_by_label('Saved layouts'), label='Support replies')
   for width,height in [(1280,1000),(760,700)]:
    page.set_viewport_size({'width':width,'height':height});box=d.bounding_box();assert box['x']>=0 and box['x']+box['width']<=width+1 and box['y']>=0 and box['y']+box['height']<=height+1
    assert d.evaluate('(e)=>e.scrollWidth<=e.clientWidth+1');d.screenshot(path=str(a.report.with_name('device-layouts-'+str(width)+'.png')))
@@ -37,7 +38,7 @@ with sync_playwright() as pw:
   d.get_by_role('button',name='Close',exact=True).click();page.set_viewport_size({'width':1280,'height':1000})
   page.evaluate("window.__deviceProfile=window.__layoutCalls.find(x=>x.cmd==='save_local_device_layout').args.profile")
   page.get_by_role('button',name='Settings',exact=True).click();page.get_by_role('button',name='Saved layouts',exact=True).click()
-  d.get_by_label('Saved layouts').select_option(label='Support replies');before=page.evaluate("window.__layoutCalls.filter(x=>x.cmd==='set_selected_device_key_profile').length")
+  select_option(d.get_by_label('Saved layouts'), label='Support replies');before=page.evaluate("window.__layoutCalls.filter(x=>x.cmd==='set_selected_device_key_profile').length")
   d.get_by_role('button',name='Apply to current device',exact=True).click();expect(page.get_by_role('status').filter(has_text='Saved to device')).to_be_visible();assert page.evaluate("window.__layoutCalls.filter(x=>x.cmd==='set_selected_device_key_profile').length")==before+1
   checks.append('explicitly applying a saved layout automatically saves without a separate Write action')
   write=page.evaluate("window.__layoutCalls.findLast(x=>x.cmd==='set_selected_device_key_profile')");assert write['args']['device']['id']=='usb:layout-a' and write['args']['revision']==7 and write['args']['readToken']=='fresh:usb:layout-a' and write['args']['profileRevision']==3

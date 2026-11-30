@@ -1,3 +1,4 @@
+import { SelectLite } from './ui/SelectLite';
 import { useTranslation } from 'react-i18next';
 
 export type TextWorkspaceTaskId = 'text' | 'draft' | 'translate';
@@ -19,22 +20,24 @@ export function TextWorkspaceTask({ control, disabled }: {
     <div className="ol-style-trial-options">
       <label className="ol-style-trial-picker">
         <span>{t('simpleTextWorkflow.task')}</span>
-        <select aria-label={t('simpleTextWorkflow.task')} value={control.task}
+        <SelectLite ariaLabel={t('simpleTextWorkflow.task')} value={control.task}
           disabled={disabled || control.pending}
-          onChange={event => control.onChoose(event.target.value as TextWorkspaceTaskId)}>
-          <option value="text">{t('simpleTextWorkflow.refine')}</option>
-          <option value="draft">{t('simpleTextWorkflow.draft')}</option>
-          <option value="translate">{t('simpleTextWorkflow.translate')}</option>
-        </select>
+          onChange={value => control.onChoose(value as TextWorkspaceTaskId)}
+          options={[
+            { value: 'text', label: t('simpleTextWorkflow.refine') },
+            { value: 'draft', label: t('simpleTextWorkflow.draft') },
+            { value: 'translate', label: t('simpleTextWorkflow.translate') },
+          ]} />
       </label>
       {control.task === 'draft' && <label className="ol-style-trial-picker">
         <span>{t('simpleTextWorkflow.draftFormat')}</span>
-        <select aria-label={t('simpleTextWorkflow.draftFormat')} value={control.draftFormat}
+        <SelectLite ariaLabel={t('simpleTextWorkflow.draftFormat')} value={control.draftFormat}
           disabled={disabled || control.pending}
-          onChange={event => control.onDraftFormatChange(event.target.value as 'body' | 'email')}>
-          <option value="body">{t('simpleTextWorkflow.messageBody')}</option>
-          <option value="email">{t('simpleTextWorkflow.email')}</option>
-        </select>
+          onChange={value => control.onDraftFormatChange(value as 'body' | 'email')}
+          options={[
+            { value: 'body', label: t('simpleTextWorkflow.messageBody') },
+            { value: 'email', label: t('simpleTextWorkflow.email') },
+          ]} />
       </label>}
     </div>
     {control.pending && <p role="status" className="ol-style-trial-hint">{t('textWorkspace.preparing')}</p>}

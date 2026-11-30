@@ -1,3 +1,4 @@
+import { SelectLite } from './ui/SelectLite';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -77,11 +78,12 @@ export function LocalTranslationSetup({ source, target, onSourceChange, quality 
   return <div className="ol-local-translation-setup" data-local-translation-setup>
     {onQualityChange && <label className="ol-style-trial-picker">
       <span>{t('offlineTranslation.quality')}</span>
-      <select aria-label={t('offlineTranslation.quality')} value={quality} disabled={disabled || busy}
-        onChange={event => onQualityChange(event.target.value as LocalTranslationQuality)}>
-        <option value="standard">{t('offlineTranslation.standard')}</option>
-        <option value="enhanced">{t('offlineTranslation.enhanced')}</option>
-      </select>
+      <SelectLite ariaLabel={t('offlineTranslation.quality')} value={quality} disabled={disabled || busy}
+        onChange={value => onQualityChange(value as LocalTranslationQuality)}
+        options={[
+          { value: 'standard', label: t('offlineTranslation.standard') },
+          { value: 'enhanced', label: t('offlineTranslation.enhanced') },
+        ]} />
     </label>}
     {quality === 'enhanced' && <p className="ol-style-trial-hint">{t('offlineTranslation.enhancedHint')}</p>}
     {onQualityChange && <details className="ol-style-trial-details" data-local-model-help>
@@ -92,16 +94,15 @@ export function LocalTranslationSetup({ source, target, onSourceChange, quality 
     </details>}
     <label className="ol-style-trial-picker">
       <span>{t('offlineTranslation.source')}</span>
-      <select aria-label={t('offlineTranslation.source')} value={source} disabled={disabled || busy}
-        onChange={event => { setFailure(''); onSourceChange(event.target.value); }}>
-        <option value="">{t('offlineTranslation.chooseSource')}</option>
-        {source && !sources.includes(source) && (
-          <option value={source} disabled>{translationLanguageLabel(source, i18n.language)}</option>
-        )}
-        {sources.map(code => (
-          <option key={code} value={code}>{translationLanguageLabel(code, i18n.language)}</option>
-        ))}
-      </select>
+      <SelectLite ariaLabel={t('offlineTranslation.source')} value={source} disabled={disabled || busy}
+        onChange={value => { setFailure(''); onSourceChange(value); }}
+        options={[
+          { value: '', label: t('offlineTranslation.chooseSource') },
+          ...(source && !sources.includes(source)
+            ? [{ value: source, label: translationLanguageLabel(source, i18n.language), disabled: true }]
+            : []),
+          ...sources.map(code => ({ value: code, label: translationLanguageLabel(code, i18n.language) })),
+        ]} />
     </label>
     {sourceHint}
     {showNotice && <p className="ol-style-trial-hint">{t('offlineTranslation.localNotice')}</p>}

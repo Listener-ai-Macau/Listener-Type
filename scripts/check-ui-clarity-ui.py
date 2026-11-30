@@ -6,6 +6,7 @@ Appearance preference remains a separate customer judgment.
 import argparse, json, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from listener_ui_select import option_labels, select_option
 
 p=argparse.ArgumentParser();p.add_argument('--url',required=True);p.add_argument('--report',required=True,type=Path);a=p.parse_args()
 report={'scope':__doc__,'passed':False,'checks':[]}
@@ -81,7 +82,7 @@ with sync_playwright() as pw:
   expect(page.get_by_text('Last 7 days',exact=True)).to_have_count(0);expect(page.get_by_role('button',name='Clear',exact=True)).to_have_count(0)
   page.screenshot(path=str(a.report.with_name(a.report.stem+'-empty-history.png')))
   page.get_by_role('button',name='Saved drafts',exact=True).first.click();saved=page.get_by_role('dialog',name='Saved drafts',exact=True)
-  label=saved.get_by_label('Choose a saved draft',exact=True).locator('option').first.inner_text();assert label.startswith('Reviewed text — 条件😀'),label
+  label=option_labels(saved.get_by_label('Choose a saved draft', exact=True))[0];assert label.startswith('Reviewed text — 条件😀'),label
   expect(saved.locator('section > p.ol-device-layout-hint')).to_have_count(0)
   expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_value(text);saved.screenshot(path=str(a.report.with_name(a.report.stem+'-saved-drafts.png')));saved.get_by_role('button',name='Close',exact=True).click()
   page.evaluate("window.__historyMode='populated'");page.get_by_role('button',name='Refresh',exact=True).first.click();expect(page.locator('[data-history-empty]')).to_have_count(0);expect(page.get_by_text('Retained recording',exact=True).last).to_be_visible()
@@ -94,7 +95,7 @@ with sync_playwright() as pw:
    if mode=='checking':
     expect(trial.get_by_role('status')).to_contain_text('Checking');page.evaluate('window.__finishReadiness()');expect(trial.locator('.ol-style-trial-availability')).to_have_count(0)
    elif mode=='missing':
-    trial.get_by_label('Trial style',exact=True).select_option('builtin.light');expect(trial.get_by_role('status')).to_contain_text('text service')
+    select_option(trial.get_by_label('Trial style',exact=True), 'builtin.light');expect(trial.get_by_role('status')).to_contain_text('text service')
    else:expect(trial.get_by_role('alert')).to_be_visible()
    trial.get_by_role('button',name='Close',exact=True).click()
   report['checks'].append('checking, missing-service and readiness errors remain visible; drafting stays enabled')

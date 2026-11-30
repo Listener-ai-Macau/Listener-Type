@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from listener_ui_select import select_option
 
 p = argparse.ArgumentParser()
 p.add_argument('--url', required=True)
@@ -60,7 +61,7 @@ with sync_playwright() as pw:
                 page.locator('[data-tool="style"]').click()
                 page.get_by_role('button', name='Try Light polish', exact=True).click()
             workspace = page.locator('dialog.ol-style-trial').first
-            workspace.get_by_role('combobox', name='Trial style', exact=True).select_option('builtin.light')
+            select_option(workspace.get_by_role('combobox', name='Trial style', exact=True), 'builtin.light')
             original = 'Keep Thursday at three, unless the room is unavailable. 条件😀'
             reviewed = 'My reviewed wording — Thursday at three; room condition unchanged. 条件😀'
             workspace.get_by_label('Your text', exact=True).fill(original)
@@ -90,7 +91,7 @@ with sync_playwright() as pw:
                 expect(settings).not_to_be_visible()
                 expect(workspace.get_by_label('Your text', exact=True)).to_have_value(original)
                 expect(workspace.get_by_label('Result text', exact=True)).to_have_value('Processed: '+original if pending else reviewed)
-                assert workspace.get_by_role('combobox', name='Trial style', exact=True).input_value() == 'builtin.light'
+                assert workspace.get_by_role('combobox', name='Trial style', exact=True).get_attribute('value') == 'builtin.light'
                 page.wait_for_function('(n)=>window.__returnCalls.filter(x=>x.cmd==="get_style_text_trial_readiness").length>n', arg=before)
                 report['cases'].append({'entry':entry,'pending':pending,'workspaceUnmounted':False,
                     'originalAndSelectedStyleRetained':True,'reviewedResultRetained':True,

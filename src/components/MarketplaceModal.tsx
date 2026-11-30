@@ -33,29 +33,16 @@ export function MarketplaceModal({ onClose }: MarketplaceModalProps) {
   return (
     <div
       onClick={onClose}
-      style={{
-        position: 'absolute', inset: 0,
-        background: 'rgba(15,17,22,0.32)',
-        backdropFilter: 'blur(8px) saturate(140%)',
-        WebkitBackdropFilter: 'blur(8px) saturate(140%)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        padding: 28,
-        zIndex: 50,
-        animation: 'ol-modal-fade .2s var(--ol-motion-soft)',
-      }}
+      className="ol-modal-overlay"
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        className="ol-modal-panel"
         style={{
           width: '100%', maxWidth: 1080, height: '100%', maxHeight: 720,
-          background: 'var(--ol-surface)',
-          borderRadius: 14,
-          border: '0.5px solid rgba(0,0,0,.08)',
-          boxShadow: '0 30px 80px -20px rgba(15,17,22,.35), 0 0 0 0.5px rgba(0,0,0,.06)',
           overflow: 'hidden',
           position: 'relative',
           display: 'flex', flexDirection: 'column',
-          animation: 'ol-modal-pop .28s var(--ol-motion-spring)',
         }}
       >
         <div

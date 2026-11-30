@@ -88,27 +88,14 @@ export function SettingsModal({ os: _os, onClose, initialSettingsSection, initia
   return (
     <div
       onClick={onClose}
-      style={{
-        position: 'absolute', inset: 0,
-        background: 'rgba(15,17,22,0.32)',
-        backdropFilter: 'blur(8px) saturate(140%)',
-        WebkitBackdropFilter: 'blur(8px) saturate(140%)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        padding: 28,
-        zIndex: 50,
-        animation: 'ol-modal-fade .2s var(--ol-motion-soft)',
-      }}>
+      className="ol-modal-overlay">
 
       <div
         onClick={(e) => e.stopPropagation()}
+        className="ol-modal-panel"
         style={{
           width: '100%', maxWidth: 880, height: '100%', maxHeight: 600,
-          background: 'var(--ol-surface)',
-          borderRadius: 14,
-          border: '0.5px solid var(--ol-line)',
-          boxShadow: 'var(--ol-shadow-lg)',
           display: 'flex', overflow: 'hidden',
-          animation: 'ol-modal-pop .28s var(--ol-motion-spring)',
           position: 'relative',
         }}>
 
@@ -247,17 +234,6 @@ export function SettingsModal({ os: _os, onClose, initialSettingsSection, initia
           )}
         </div>
       </div>
-
-      <style>{`
-        @keyframes ol-modal-fade {
-          from { opacity: 0; backdrop-filter: blur(0); -webkit-backdrop-filter: blur(0); }
-          to   { opacity: 1; backdrop-filter: blur(8px) saturate(140%); -webkit-backdrop-filter: blur(8px) saturate(140%); }
-        }
-        @keyframes ol-modal-pop {
-          from { opacity: 0; transform: translateY(8px) scale(.98); filter: blur(8px); }
-          to   { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
-        }
-      `}</style>
     </div>
   );
 }

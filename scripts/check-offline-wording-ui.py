@@ -4,6 +4,7 @@ This exercises wording controls and paid-service isolation, not model quality.
 import argparse, datetime, json, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from listener_ui_select import select_option
 
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True)
@@ -39,9 +40,9 @@ with sync_playwright() as pw:
   checks.append({'name':'Overview explains local translation availability, preparation and fee boundary before entry','passed':True})
   page.get_by_role('button',name='Try typed text',exact=True).click()
   page.locator('.ol-style-trial-input').fill(source)
-  page.get_by_role('combobox',name='What would you like to do?',exact=True).select_option('translate')
-  page.get_by_role('combobox',name='Translate output to',exact=True).select_option('English')
-  page.get_by_role('combobox',name='Original language',exact=True).select_option('zh')
+  select_option(page.get_by_role('combobox',name='What would you like to do?',exact=True), 'translate')
+  select_option(page.get_by_role('combobox',name='Translate output to',exact=True), 'English')
+  select_option(page.get_by_role('combobox',name='Original language',exact=True), 'zh')
   page.get_by_role('button',name='Translate',exact=True).click()
   output=page.locator('.ol-style-trial-result-editor');expect(output).to_have_value(machine)
   wording=page.get_by_role('button',name='Wording options',exact=True)

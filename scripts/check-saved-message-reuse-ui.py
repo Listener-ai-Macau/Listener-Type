@@ -4,6 +4,7 @@ Owned IPC/list fixtures only; no real device, clipboard, services or storage wri
 import argparse,json,re
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
+from listener_ui_select import option_label, option_labels, select_option
 
 p=argparse.ArgumentParser();p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True);a=p.parse_args()
 base='Could you please send me the final version of the picture?'
@@ -29,12 +30,12 @@ with sync_playwright() as pw:
   page.route(re.compile(r'/src/lib/ipc\.ts(?:\?.*)?$'),fixture)
   page.goto(a.url,wait_until='networkidle');page.evaluate("window.__reusePhase='library'");page.locator('aside nav').get_by_role('button',name='History',exact=True).click()
   page.get_by_role('button',name='Saved drafts',exact=True).first.click();saved=page.get_by_role('dialog',name='Saved drafts',exact=True)
-  chooser=saved.get_by_role('combobox',name='Choose a saved draft',exact=True);expect(chooser.locator('option')).to_have_count(3)
-  old_label=chooser.locator('option[value="base"]').inner_text();new_label=chooser.locator('option[value="deadline"]').inner_text()
+  chooser=saved.get_by_role('combobox',name='Choose a saved draft',exact=True);assert len(option_labels(chooser)) == 3
+  old_label=option_label(chooser, 'base');new_label=option_label(chooser, 'deadline')
   assert old_label!=new_label and 'by 5 pm today?' in new_label and 'by 5 pm today?' not in old_label
   assert old_label.startswith('Could you please send me') and new_label.startswith('Could you please send me')
   checks.append('Actual170 same-opening variants remain distinguishable by their ending even with identical name/date; bounded labels retain their beginning')
-  chooser.select_option('deadline');expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_value(deadline)
+  select_option(chooser, 'deadline');expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_value(deadline)
   page.evaluate("window.__reusePhase='phrase'");saved.get_by_role('button',name='Use as a key phrase…',exact=True).click()
   layout=page.locator('dialog[open]').filter(has=page.locator('#device-layout-title'))
   expect(layout.get_by_role('textbox',name='Phrase to use',exact=True)).to_have_value(deadline)
@@ -49,9 +50,9 @@ with sync_playwright() as pw:
   checks.append('After choosing the phrase for a local draft key, clicking its software practice key inserts that exact saved message into the scoped practice field')
   layout.get_by_role('button',name='Close',exact=True).click();expect(layout.get_by_role('alert')).to_be_visible()
   layout.get_by_role('button',name='Continue',exact=True).click();expect(layout).to_have_count(0);expect(saved).to_be_visible()
-  expect(chooser).to_have_value('deadline');expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_value(deadline)
+  expect(chooser).to_have_attribute('value', 'deadline');expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_value(deadline)
   checks.append('Discarding the unsaved local layout returns to the same saved record without closing or mutating its library')
-  chooser.select_option('long');expect(saved.get_by_role('button',name='Use as a key phrase…',exact=True)).to_be_disabled();expect(saved).to_contain_text('2,000 characters or fewer')
+  select_option(chooser, 'long');expect(saved.get_by_role('button',name='Use as a key phrase…',exact=True)).to_be_disabled();expect(saved).to_contain_text('2,000 characters or fewer')
   checks.append('Messages over the existing key-phrase limit are retained and explicitly blocked, never silently truncated')
   calls=page.evaluate('window.__reuseCalls');a.report.with_name(a.report.stem+'-calls.json').write_text(json.dumps(calls,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
   forbidden=[x['cmd'] for x in calls if x['phase']=='phrase' and re.match(r'^(set_|update_|save_|delete_|start_|copy_|insert_|try_)',x['cmd'])]

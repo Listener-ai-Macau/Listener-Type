@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+from listener_ui_select import select_option
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--url', required=True)
@@ -60,14 +61,14 @@ window.__workspaceFixture=(cmd,args,mock)=>{
             source_choice.scroll_into_view_if_needed()
             expect(suggestion.get_by_role('button', name='Use Chinese as the source', exact=True)).to_be_in_viewport(ratio=1)
         suggestion.get_by_role('button', name='Use Chinese as the source', exact=True).click()
-        expect(source_choice).to_have_value('zh')
+        expect(source_choice).to_have_attribute('value', 'zh')
         expect(entry).to_have_value('请在周五前核对截图。')
         assert not page.evaluate("window.__workspaceCalls.some(x=>['prepare_local_translation','try_local_translation_text','try_translation_text'].includes(x.cmd))")
         report['checks'].append('Chinese confirmation stays with the source-language selector at both widths; explicit choice keeps input and sends/downloads nothing')
         page.set_viewport_size({'width': 900, 'height': 700})
         entry.fill(original)
-        dialog.get_by_role('combobox', name='Translate output to', exact=True).select_option('简体中文')
-        dialog.get_by_role('combobox', name='Original language', exact=True).select_option('en')
+        select_option(dialog.get_by_role('combobox', name='Translate output to', exact=True), '简体中文')
+        select_option(dialog.get_by_role('combobox', name='Original language', exact=True), 'en')
         run = dialog.get_by_role('button', name='Translate', exact=True)
         expect(run).to_be_enabled()
 
@@ -132,9 +133,9 @@ window.__workspaceFixture=(cmd,args,mock)=>{
             page.set_viewport_size({'width': 900, 'height': 700})
             report['checks'].append('Cloud switch retains the edited local comparison and entire original; visible instructions precede any paid submission')
             engine = dialog.get_by_role('combobox', name='Translation method', exact=True)
-            engine.select_option('local')
+            select_option(engine, 'local')
             expect(output).to_have_value(edited)
-            engine.select_option('cloud')
+            select_option(engine, 'cloud')
             run.click()
             page.wait_for_function('window.__workspacePending.length===1')
             assert int(timer.inner_text().split(' · ')[1].split(' ')[0]) <= 1
@@ -175,7 +176,7 @@ window.__workspaceFixture=(cmd,args,mock)=>{
             expect(page.locator('dialog.ol-style-trial[open]')).to_have_count(0)
             page.get_by_role('button', name='Chinese ↔ English on this PC', exact=True).click()
             entry.fill(original)
-            dialog.get_by_role('combobox', name='Translation method', exact=True).select_option('cloud')
+            select_option(dialog.get_by_role('combobox', name='Translation method', exact=True), 'cloud')
             run.click()
             page.wait_for_function('window.__workspacePending.length===1')
             expect(timer).to_be_visible()

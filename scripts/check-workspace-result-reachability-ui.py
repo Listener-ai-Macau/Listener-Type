@@ -9,6 +9,7 @@ import json
 import re
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
+from listener_ui_select import select_option
 
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--url',required=True)
@@ -46,10 +47,10 @@ window.__resultFixture=(cmd,args,mock)=>{window.__calls.push({cmd,args});
     dialog=page.locator('dialog.ol-style-trial[open]')
     dialog.get_by_label('Your text',exact=True).fill(original)
     if mode=='raw':
-     dialog.locator('select:has(option[value="builtin.raw"])').select_option('builtin.raw')
+     select_option(dialog.get_by_role('combobox', name='Trial style', exact=True), 'builtin.raw')
     else:
-     dialog.get_by_role('combobox',name='Translate output to',exact=True).select_option('简体中文')
-     dialog.get_by_role('combobox',name='Original language',exact=True).select_option('en')
+     select_option(dialog.get_by_role('combobox',name='Translate output to',exact=True), '简体中文')
+     select_option(dialog.get_by_role('combobox',name='Original language',exact=True), 'en')
     dialog.get_by_role('button',name=re.compile(r'^(?:Try this text|Process text|Generate draft|Preparing…)$') if mode=='raw' else 'Translate',exact=True).click()
     expect(dialog.get_by_label('Result text',exact=True)).to_have_value(original if mode=='raw' else local)
     names=['Copy result','Save draft','Translate this result…' if mode=='raw' else 'Refine this translation…']

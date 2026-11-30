@@ -3,7 +3,7 @@
 //
 // 设计：
 // - 触发器是 button（chevron + 当前值），样式可被 `style` 覆盖
-// - popover 用 portal 渲染到 document.body，避开父容器 overflow:hidden
+// - popover 渲染到当前原生弹窗内，或挂到 document.body 避开滚动区裁剪
 // - 键盘：ArrowDown/ArrowUp 切换高亮，Enter 确认，Esc 关闭
 // - 点击外部 / 滚动外部容器都会关闭（popover 内部 scroll 不关闭）
 // - 关闭有 .14s exit 动画
@@ -20,6 +20,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -62,7 +63,6 @@ const DEFAULT_TRIGGER_STYLE: CSSProperties = {
   cursor: 'default',
   outline: 'none',
   textAlign: 'left',
-  minWidth: 160,
 };
 
 const EXIT_ANIM_MS = 140;
@@ -77,6 +77,10 @@ export function SelectLite({
   style,
   ariaLabel,
 }: SelectLiteProps) {
+  const listId = useId();
+  const closeTimer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+  const typeahead = useRef({ prefix: '', at: 0 });
   const initialHighlight = useMemo(() => {
     const selectedIndex = options.findIndex(opt => opt.value === value && !opt.disabled);
     if (selectedIndex >= 0) return selectedIndex;
@@ -88,7 +92,7 @@ export function SelectLite({
   const [highlight, setHighlight] = useState<number>(defaultOpen && !disabled ? initialHighlight : -1);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const [anchor, setAnchor] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [anchor, setAnchor] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   // popoverMounted 让 useLayoutEffect 在 popover 实际进入 DOM 后再触发一次 positionPopover，
   // 而且整轮发生在 paint 之前——见下方 useLayoutEffect 注释。
   const [popoverMounted, setPopoverMounted] = useState(false);
@@ -103,16 +107,17 @@ export function SelectLite({
     const trigger = triggerRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
-    // popover 高度只用真实测量；fallback 280 仅在首帧 popover 还没挂载时用。
-    const popoverHeight = popoverRef.current?.getBoundingClientRect().height ?? 280;
-    // 纵向：默认在触发器下方；若下方空间放不下 popover，翻转向上避免被视口裁剪。
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const flipUp = spaceBelow < popoverHeight + 8 && rect.top > popoverHeight + 8;
-    const visualTop = flipUp ? rect.top - popoverHeight - 4 : rect.bottom + 4;
-    // popover 强制 width=trigger.width（见下方 style），所以 maxLeft 用 rect.width 算；
-    // popover 没挂载和挂载后两帧 left 一致，避免 first-paint 跳位。
+    const zoom = parseFloat(document.documentElement.style.zoom) || 1;
+    const spaceBelow = window.innerHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const popover = popoverRef.current;
+    const desiredHeight = Math.min((popover?.scrollHeight ?? 280) * zoom, 280 * zoom);
+    const flipUp = spaceBelow < desiredHeight && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(1, Math.min(280, (flipUp ? spaceAbove : spaceBelow) / zoom));
+    const visualTop = flipUp ? rect.top - Math.min(desiredHeight, maxHeight * zoom) - 4 : rect.bottom + 4;
     const minLeft = 8;
-    const maxLeft = Math.max(minLeft, window.innerWidth - rect.width - 8);
+    const visualWidth = Math.min(Math.max(rect.width, 160 * zoom), window.innerWidth - 2 * minLeft);
+    const maxLeft = Math.max(minLeft, window.innerWidth - visualWidth - minLeft);
     const visualLeft = Math.min(Math.max(rect.left, minLeft), maxLeft);
     // ── CSS zoom 补偿（root cause of 位置偏移） ──
     // fontScale 通过 `document.documentElement.style.zoom` 整体缩放页面（见 fontScale.ts）。
@@ -120,12 +125,11 @@ export function SelectLite({
     // 而 position:fixed 的 left/top/width 被当 pre-zoom（布局）坐标处理，渲染时再 × zoom。
     // 如果直接 set left=rect.left，popover 视觉会偏到 rect.left × zoom 处（右移 rect.left×(zoom-1)）。
     // 这里把视觉坐标除以 zoom 转回布局坐标，让 position:fixed 渲染回到正确视觉位置。
-    const zoomStr = document.documentElement.style.zoom;
-    const zoom = zoomStr ? parseFloat(zoomStr) || 1 : 1;
     setAnchor({
+      maxHeight,
       left: visualLeft / zoom,
       top: visualTop / zoom,
-      width: rect.width / zoom,
+      width: visualWidth / zoom,
     });
   }, []);
 
@@ -155,10 +159,14 @@ export function SelectLite({
   // maxHeight 280 时键盘用户能看到当前高亮。
   useEffect(() => {
     if (!open || highlight < 0) return;
-    const target = popoverRef.current?.querySelector(
-      `[data-option-index="${highlight}"]`,
-    ) as HTMLElement | null;
-    target?.scrollIntoView({ block: 'nearest' });
+    const popover = popoverRef.current;
+    const target = popover?.querySelector<HTMLElement>('[data-option-index="' + highlight + '"]');
+    if (!popover || !target) return;
+    if (target.offsetTop < popover.scrollTop) {
+      popover.scrollTop = target.offsetTop;
+    } else if (target.offsetTop + target.offsetHeight > popover.scrollTop + popover.clientHeight) {
+      popover.scrollTop = target.offsetTop + target.offsetHeight - popover.clientHeight;
+    }
   }, [highlight, open]);
 
   // 点击外部 / 滚动外部 → 关闭。popover 内部 scroll 保持打开。
@@ -172,12 +180,17 @@ export function SelectLite({
       if (popoverRef.current?.contains(target)) return;
       closeMenu();
     };
-    // 用户在 popover 外部任何位置滚动（wheel 或 scroll 事件）→ 关闭。
-    // popover 内部滚动（长列表 scroll）popover.contains(target) → 保留打开。
+    const openingRect = triggerRef.current?.getBoundingClientRect();
     const handleScrollOutside = (event: Event) => {
       const target = event.target as Node | null;
       if (target && popoverRef.current?.contains(target)) return;
-      closeMenu();
+      // A scroll event queued while the browser brings the trigger into view can
+      // arrive after opening. Close only when scrolling moves the active anchor.
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (event.type === 'wheel' || !openingRect || !rect
+        || Math.abs(rect.x - openingRect.x) > 1 || Math.abs(rect.y - openingRect.y) > 1) {
+        closeMenu();
+      }
     };
     // window resize 强制关闭：重算位置成本高且大多数 resize 表明 user 不再想看 popover。
     const handleResize = () => closeMenu();
@@ -198,16 +211,20 @@ export function SelectLite({
 
   const openMenu = () => {
     if (disabled) return;
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = undefined;
     const initial = options.findIndex(opt => opt.value === value && !opt.disabled);
+    typeahead.current = { prefix: '', at: 0 };
     setHighlight(initial >= 0 ? initial : options.findIndex(opt => !opt.disabled));
     setLeaving(false);
     setOpen(true);
   };
 
   const closeMenu = () => {
-    if (!open) return;
+    if (!open || closeTimer.current !== undefined) return;
     setLeaving(true);
-    window.setTimeout(() => {
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = undefined;
       setOpen(false);
       setLeaving(false);
       setHighlight(-1);
@@ -218,9 +235,9 @@ export function SelectLite({
   const selectIndex = (index: number) => {
     const option = options[index];
     if (!option || option.disabled) return;
-    onChange(option.value);
+    if (option.value !== value) onChange(option.value);
     closeMenu();
-    triggerRef.current?.focus();
+    triggerRef.current?.focus({ preventScroll: true });
   };
 
   const moveHighlight = (direction: 1 | -1) => {
@@ -237,7 +254,7 @@ export function SelectLite({
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
-    if (!open) {
+    if (!open || leaving) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         openMenu();
@@ -246,6 +263,7 @@ export function SelectLite({
     }
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       closeMenu();
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -253,11 +271,26 @@ export function SelectLite({
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       moveHighlight(-1);
-    } else if (event.key === 'Enter') {
+    } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (highlight >= 0) selectIndex(highlight);
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      const selectable = options.flatMap((option, index) => option.disabled ? [] : [index]);
+      setHighlight((event.key === 'Home' ? selectable[0] : selectable[selectable.length - 1]) ?? -1);
     } else if (event.key === 'Tab') {
       closeMenu();
+    } else if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      const at = performance.now();
+      const key = event.key.toLocaleLowerCase();
+      const prefix = at - typeahead.current.at < 600 ? typeahead.current.prefix + key : key;
+      const match = (text: string) => options.findIndex(option =>
+        !option.disabled && option.label.toLocaleLowerCase().startsWith(text));
+      const matchedPrefix = match(prefix);
+      const index = matchedPrefix >= 0 ? matchedPrefix : match(key);
+      typeahead.current = { prefix: matchedPrefix >= 0 ? prefix : key, at };
+      if (index >= 0) setHighlight(index);
     }
   };
 
@@ -273,14 +306,18 @@ export function SelectLite({
       <button
         ref={triggerRef}
         type="button"
-        className="ol-focus-ring"
+        className="ol-select-trigger ol-focus-ring"
+        value={value}
+        title={displayLabel}
         role="combobox"
         aria-haspopup="listbox"
-        aria-expanded={open}
+        aria-expanded={open && !leaving}
+        aria-controls={open && anchor ? listId : undefined}
+        aria-activedescendant={open && !leaving && anchor && highlight >= 0 ? listId + '-' + highlight : undefined}
         aria-disabled={disabled}
         aria-label={ariaLabel}
         disabled={disabled}
-        onClick={() => (open ? closeMenu() : openMenu())}
+        onClick={() => (open && !leaving ? closeMenu() : openMenu())}
         onKeyDown={handleKeyDown}
         style={triggerStyle}
       >
@@ -302,14 +339,18 @@ export function SelectLite({
         <div
           ref={setPopoverRef}
           role="listbox"
+          id={listId}
+          aria-label={ariaLabel}
+          aria-hidden={leaving || undefined}
           style={{
             position: 'fixed',
             left: anchor.left,
             top: anchor.top,
-            // 锁到 trigger 宽（不是 minWidth），避免 content 撑大让 popover 跑出
-            // trigger 范围；长 label 走 textOverflow:ellipsis 截断。
             width: anchor.width,
-            maxHeight: 280,
+            maxHeight: anchor.maxHeight,
+            boxSizing: 'border-box',
+            overscrollBehavior: 'contain',
+            pointerEvents: leaving ? 'none' : undefined,
             overflowY: 'auto',
             padding: 4,
             borderRadius: 10,
@@ -333,15 +374,15 @@ export function SelectLite({
             return (
               <div
                 key={option.value || `__opt_${index}`}
+                id={listId + '-' + index}
                 data-option-index={index}
+                data-option-value={option.value}
                 role="option"
                 aria-selected={isSelected}
                 aria-disabled={option.disabled}
                 onMouseEnter={() => !option.disabled && setHighlight(index)}
-                onMouseDown={event => {
-                  event.preventDefault();
-                  selectIndex(index);
-                }}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => selectIndex(index)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -351,7 +392,7 @@ export function SelectLite({
                   cursor: option.disabled ? 'not-allowed' : 'default',
                   opacity: option.disabled ? 0.45 : 1,
                   background: isHighlighted && !option.disabled
-                    ? 'rgba(101, 123, 112, 0.10)'
+                    ? 'var(--ol-hover-bg)'
                     : 'transparent',
                   color: isSelected ? 'var(--ol-blue)' : 'var(--ol-ink)',
                   fontWeight: isSelected ? 600 : 500,

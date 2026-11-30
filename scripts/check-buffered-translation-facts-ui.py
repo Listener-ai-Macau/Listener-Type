@@ -6,6 +6,7 @@ microphone, external clipboard or hardware qualification.
 import argparse,datetime,json,re
 from pathlib import Path
 from playwright.sync_api import expect,sync_playwright
+from listener_ui_select import select_option
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True)
 a=p.parse_args();a.report.parent.mkdir(parents=True,exist_ok=True)
@@ -32,9 +33,9 @@ window.__factFixture=(cmd,args,mock)=>{window.__factCalls.push({cmd,args});
   page.goto(a.url,wait_until='networkidle');page.evaluate('(s)=>window.__factReply=s',reply)
   page.get_by_role('button',name='Open text workspace',exact=True).click();d=page.locator('dialog.ol-style-trial[open]')
   d.get_by_label('Your text',exact=True).fill(source)
-  d.get_by_role('combobox',name='What would you like to do?',exact=True).select_option('translate')
-  d.get_by_role('combobox',name='Translate output to',exact=True).select_option('English')
-  d.get_by_role('combobox',name='Translation method',exact=True).select_option('cloud')
+  select_option(d.get_by_role('combobox',name='What would you like to do?',exact=True), 'translate')
+  select_option(d.get_by_role('combobox',name='Translate output to',exact=True), 'English')
+  select_option(d.get_by_role('combobox',name='Translation method',exact=True), 'cloud')
   d.get_by_role('button',name='Translate',exact=True).click()
   editor=d.get_by_label('Result text',exact=True);expect(editor).to_have_value(corrected)
   r['checks'].append('Actual cloud result removes only unsupported10AM/11AM, retains explicit3PM deadline,45minutes,negation and valid one-button translation')
@@ -56,9 +57,9 @@ window.__factFixture=(cmd,args,mock)=>{window.__factCalls.push({cmd,args});
   assert len(page.evaluate('window.__factCalls.filter(x=>x.cmd==="save_text_draft")'))==2
   assert len(page.evaluate('window.__factCalls.filter(x=>x.cmd==="try_translation_text")'))==2
   r['checks'].append('A stale time/duration response is not displayed/cached/saved; exact input remains and no automatic paid retry occurs')
-  d.get_by_role('combobox',name='What would you like to do?',exact=True).select_option('text')
+  select_option(d.get_by_role('combobox',name='What would you like to do?',exact=True), 'text')
   d.get_by_label('Your text',exact=True).fill('我的消息保持原样。')
-  d.locator('select:has(option[value="builtin.light"])').select_option('builtin.light')
+  select_option(d.get_by_role('combobox', name='Trial style', exact=True), 'builtin.light')
   d.get_by_role('button',name=re.compile(r'^(?:Try this text|Process text|Generate draft|Preparing…)$'),exact=True).click()
   expect(d.get_by_label('Result text',exact=True)).to_have_value('我的消息保持原样。')
   expect(d).not_to_contain_text('{{seconds}}')

@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+from listener_ui_select import select_option
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--url', required=True)
@@ -70,7 +71,7 @@ window.__sourceFixture=(cmd,args,mock)=>{
         dialog = page.get_by_role('dialog', name='Text workspace', exact=True)
         entry = dialog.get_by_label('Your text', exact=True)
         entry.fill(original)
-        dialog.locator('select:has(option[value="builtin.formal"])').select_option('builtin.formal')
+        select_option(dialog.get_by_role('combobox', name='Trial style', exact=True), 'builtin.formal')
         dialog.get_by_role('button', name=re.compile(r'^(?:Try this text|Process text|Generate draft|Preparing…)$'), exact=True).click()
         output = dialog.get_by_label('Result text', exact=True)
         expect(output).to_have_value(formal)
@@ -78,8 +79,8 @@ window.__sourceFixture=(cmd,args,mock)=>{
         dialog = page.locator('dialog.ol-style-trial[open]')
         expect(dialog.get_by_label('Your text', exact=True)).to_have_value(formal)
         expect(dialog.locator('[data-workspace-original] pre')).to_have_text(original)
-        dialog.get_by_role('combobox', name='Translate output to', exact=True).select_option('简体中文')
-        dialog.get_by_role('combobox', name='Original language', exact=True).select_option('en')
+        select_option(dialog.get_by_role('combobox', name='Translate output to', exact=True), '简体中文')
+        select_option(dialog.get_by_role('combobox', name='Original language', exact=True), 'en')
         dialog.get_by_role('button', name='Translate', exact=True).click()
         expect(dialog.get_by_label('Result text', exact=True)).to_have_value(local)
         dialog.get_by_role('button', name='Refine this translation…', exact=True).click()
@@ -144,7 +145,7 @@ window.__sourceFixture=(cmd,args,mock)=>{
         dialog = page.get_by_role('dialog', name='Text workspace', exact=True)
         expect(dialog.get_by_label('Your text', exact=True)).to_have_value(edited)
         expect(dialog.locator('[data-workspace-original] pre')).to_have_text(original)
-        dialog.locator('select:has(option[value="builtin.formal"])').select_option('builtin.formal')
+        select_option(dialog.get_by_role('combobox', name='Trial style', exact=True), 'builtin.formal')
         dialog.get_by_role('button', name=re.compile(r'^(?:Try this text|Process text|Generate draft|Preparing…)$'), exact=True).click()
         dialog.get_by_label('Draft name', exact=True).fill('Further reviewed copy')
         dialog.get_by_role('button', name='Save draft', exact=True).click()

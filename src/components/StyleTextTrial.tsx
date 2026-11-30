@@ -1,3 +1,4 @@
+import { SelectLite } from './ui/SelectLite';
 import { SaveTextDraft } from './SaveTextDraft';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -553,31 +554,32 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
       <div className="ol-style-trial-options">
       {onTranslationTargetChange && !taskControl && <label className="ol-style-trial-picker" data-text-task-choice>
         <span>{t('textWorkspace.task')}</span>
-        <select aria-label={t('textWorkspace.task')} value={translationTarget ? 'translate' : 'text'}
+        <SelectLite ariaLabel={t('textWorkspace.task')} value={translationTarget ? 'translate' : 'text'}
           disabled={pending || copying || delivering || draftSaving || styleChangePending || translationPreparing}
-          onChange={event => onTranslationTargetChange(event.target.value === 'translate' ? lastTranslationTarget.current : '')}>
-          <option value="text">{t('textWorkspace.textTask')}</option>
-          <option value="translate">{t('textWorkspace.translationTask')}</option>
-        </select>
+          onChange={value => onTranslationTargetChange(value === 'translate' ? lastTranslationTarget.current : '')}
+          options={[
+            { value: 'text', label: t('textWorkspace.textTask') },
+            { value: 'translate', label: t('textWorkspace.translationTask') },
+          ]} />
       </label>}
       {onTranslationTargetChange && translationTarget && <label className="ol-style-trial-picker" data-translation-output-choice>
         <span>{t('translation.outputLanguage')}</span>
-        <select aria-label={t('translation.outputLanguage')} value={translationTarget ?? ''}
+        <SelectLite ariaLabel={t('translation.outputLanguage')} value={translationTarget}
           disabled={pending || copying || delivering || draftSaving || styleChangePending || translationPreparing}
-          onChange={event => onTranslationTargetChange(event.target.value)}>
-          {(offline ? localTranslationTargets(SUPPORTED_LANGUAGES) : SUPPORTED_LANGUAGES)
-            .map(language => <option key={language} value={language}>{language}</option>)}
-        </select>
+          onChange={onTranslationTargetChange}
+          options={(offline ? localTranslationTargets(SUPPORTED_LANGUAGES) : SUPPORTED_LANGUAGES)
+            .map(language => ({ value: language, label: language }))} />
       </label>}
       {translationTarget && <>
         <label className="ol-style-trial-picker">
           <span>{t('offlineTranslation.engine')}</span>
-          <select aria-label={t('offlineTranslation.engine')} value={translationEngine}
+          <SelectLite ariaLabel={t('offlineTranslation.engine')} value={translationEngine}
             disabled={pending || copying || delivering || draftSaving || translationPreparing}
-            onChange={event => setTranslationEngine(event.target.value as TranslationEngine)}>
-            <option value="local">{t('offlineTranslation.local')}</option>
-            <option value="cloud">{t('offlineTranslation.cloud')}</option>
-          </select>
+            onChange={value => setTranslationEngine(value as TranslationEngine)}
+            options={[
+              { value: 'local', label: t('offlineTranslation.local') },
+              { value: 'cloud', label: t('offlineTranslation.cloud') },
+            ]} />
         </label>
         {offline && <LocalTranslationSetup key={translationQuality} quality={translationQuality} onQualityChange={setTranslationQuality} source={translationSource} target={translationTarget}
           onSourceChange={setTranslationSource} disabled={pending || copying || delivering || draftSaving}
@@ -597,10 +599,10 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
       </>}
       {packs && onSelectPack && <label className="ol-style-trial-picker">
         <span>{t('style.trial.styleLabel')}</span>
-        <select aria-label={t('style.trial.styleLabel')} value={pack.id} disabled={pending || copying || delivering || draftSaving || styleChangePending}
-          onChange={event => onSelectPack(event.target.value)}>
-          {packs.filter(option => !taskControl || !isMessageDraftStyle(option)).map(option => <option key={option.id} value={option.id}>{stylePackPresentation(option, t).name}</option>)}
-        </select>
+        <SelectLite ariaLabel={t('style.trial.styleLabel')} value={pack.id} disabled={pending || copying || delivering || draftSaving || styleChangePending}
+          onChange={onSelectPack}
+          options={packs.filter(option => !taskControl || !isMessageDraftStyle(option))
+            .map(option => ({ value: option.id, label: stylePackPresentation(option, t).name }))} />
       </label>}
       </div>
       </details>}

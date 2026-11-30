@@ -7,6 +7,7 @@ masquerading as physical device evidence.
 import argparse, ast, datetime, json, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from listener_ui_select import select_option
 
 p=argparse.ArgumentParser();p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True);p.add_argument('--expect',choices=['preserved','lost'],default='preserved');p.add_argument('--failure',choices=['none','earlier','later'],default='none');p.add_argument('--switch-device',action='store_true');a=p.parse_args()
 repo=Path(__file__).resolve().parents[1]
@@ -27,7 +28,7 @@ with sync_playwright() as pw:
   core=page.locator('.ol-device-settings-card');keys=page.locator('fieldset').filter(has=page.get_by_role('combobox',name='选择设备键动作').first)
   expect(core.locator('input[placeholder=listener]')).to_have_value('Alpha')
   library=keys.get_by_role('button',name='已保存的布局',exact=True);library.click();d=page.get_by_role('dialog').last
-  d.get_by_label('布局名称').fill('Latest layout marker');d.get_by_label('动作',exact=True).select_option('pasteTemplate');d.get_by_label('要粘贴的文字').fill('Latest layout must survive')
+  d.get_by_label('布局名称').fill('Latest layout marker');select_option(d.get_by_label('动作',exact=True), 'pasteTemplate');d.get_by_label('要粘贴的文字').fill('Latest layout must survive')
   d.get_by_role('button',name='保存布局',exact=True).click();expect(d.get_by_role('status')).to_contain_text('已保存在本机');d.get_by_role('button',name='关闭',exact=True).click()
   k=keys.get_by_role('combobox',name='选择设备键动作').nth(11);k.scroll_into_view_if_needed();k.focus();page.mouse.move(5,5);k.press('ArrowDown')
   opts=page.get_by_role('listbox').get_by_role('option');values=opts.evaluate_all('(es)=>es.map(e=>({text:e.innerText.trim(),selected:e.getAttribute("aria-selected")==="true"}))')
@@ -37,7 +38,7 @@ with sync_playwright() as pw:
   if a.failure=='earlier':page.evaluate('window.__failNext="set_selected_device_key_profile"')
   k.press('Enter');library.click()
   page.wait_for_function('window.__held.length===1');r['libraryWasOpenedBeforeEarlierAutosaveCompleted']=True
-  d=page.get_by_role('dialog').last;d.get_by_label('已保存的布局').select_option(label='Latest layout marker');d.get_by_role('button',name='应用到当前设备',exact=True).click()
+  d=page.get_by_role('dialog').last;select_option(d.get_by_label('已保存的布局'), label='Latest layout marker');d.get_by_role('button',name='应用到当前设备',exact=True).click()
   page.wait_for_timeout(250);r['layoutAppliedWhileEarlierReadWasPending']=page.evaluate('window.__held.length===1')
   if a.switch_device:
    target=core.get_by_role('combobox',name='设置设备');target.scroll_into_view_if_needed();target.focus();page.mouse.move(5,5);target.press('ArrowDown')

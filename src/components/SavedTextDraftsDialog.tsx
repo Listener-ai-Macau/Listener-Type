@@ -1,3 +1,4 @@
+import { SelectLite } from './ui/SelectLite';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { copyExplicitText, deleteSavedTextDraft, isTauri, listSavedTextDrafts, renameSavedTextDraft, type SavedTextDraft } from '../lib/ipc';
@@ -95,10 +96,11 @@ export function SavedTextDraftsDialog({onClose,initialDraftId,onUnavailable,onCo
     <p className="ol-device-layout-hint">{t(isTauri?'textWorkspace.draftsIntro':'textDraft.browser')}</p>
     {missingRequested&&<p role="status">{t('textDraft.missingSelected')}</p>}
     {loading?<p role="status">{t('common.loading')}</p>:loadError?<p role="alert">{t('textDraft.loadFailed')} <Btn size="sm" onClick={()=>void refresh()}>{t('common.retry')}</Btn></p>:!items.length?<p>{t('textDraft.empty')}</p>:<>
-      <label>{t('textDraft.choose')}<select aria-label={t('textDraft.choose')} value={selectedId} disabled={busy||!!editing||nameDirty} onChange={e=>{setSelected(e.target.value);setMissingRequested(false);setConfirm(false);setError('');setCopied('');}}>
-        {missingRequested&&<option value="" disabled>{t('textDraft.choose')}</option>}
-        {choices.map(d=><option key={d.id} value={d.id}>{d.label}</option>)}
-      </select></label>
+      <label>{t('textDraft.choose')}<SelectLite ariaLabel={t('textDraft.choose')} value={selectedId} disabled={busy||!!editing||nameDirty} onChange={value => {setSelected(value);setMissingRequested(false);setConfirm(false);setError('');setCopied('');}}
+        options={[
+          ...(missingRequested ? [{ value: '', label: t('textDraft.choose'), disabled: true }] : []),
+          ...choices.map(draft => ({ value: draft.id, label: draft.label })),
+        ]} /></label>
       {editing?<SavedTextDraftCopyEditor record={editing} name={editName} text={editText} disabled={!!leaveTarget}
         onNameChange={setEditName} onTextChange={setEditText} onBusy={setBusy}
         onCreated={record=>{setItems(current=>[record,...current.filter(d=>d.id!==record.id)]);setSelected(record.id);setEditBaseline(JSON.stringify([record.name,record.text]));}}

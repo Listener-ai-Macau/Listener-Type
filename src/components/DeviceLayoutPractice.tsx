@@ -1,3 +1,4 @@
+import { SelectLite } from './ui/SelectLite';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DeviceCustomKeyAppPage, DeviceCustomKeyMapping, DeviceKeyProfile } from '../lib/types';
@@ -78,9 +79,10 @@ export function DeviceLayoutPractice({ profile, onInteract, onOpenPage, leavingT
         if (undo.current.length > 32) undo.current.shift();
         setText(event.target.value); selection.current = { start: event.target.selectionStart, end: event.target.selectionEnd }; setStatus('');
       }} /></label>
-    <label>{t('hardwareLayout.practiceGesture')}<select aria-label={t('hardwareLayout.practiceGesture')} value={gesture} onChange={event => { setGesture(event.target.value as typeof gesture); setPageToOpen(null); setStatus(''); }}>
-      {layoutGestures.map((value, i) => <option key={value} value={value}>{t(`settings.deviceKeys.gestures.${['singleClick','doubleClick','longPress'][i]}`)}</option>)}
-    </select></label>
+    <label>{t('hardwareLayout.practiceGesture')}<SelectLite ariaLabel={t('hardwareLayout.practiceGesture')} value={gesture} onChange={value => { setGesture(value as typeof gesture); setPageToOpen(null); setStatus(''); }}
+      options={layoutGestures.map((value, i) => ({
+        value, label: t(`settings.deviceKeys.gestures.${['singleClick', 'doubleClick', 'longPress'][i]}`),
+      }))} /></label>
     <p className="ol-device-layout-hint">{t('hardwareLayout.practiceHint')}</p>
     <div className="ol-device-layout-pad ol-device-practice-keys">
       {layoutKeyIds.filter(id => id !== 'knob').map(id => <button key={id} type="button" onMouseDown={event => event.preventDefault()} onClick={() => press(profile[gesture][id])}>

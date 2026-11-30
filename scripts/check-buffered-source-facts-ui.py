@@ -6,6 +6,7 @@ No live provider/model, extra service request, desktop, clipboard or hardware.
 import argparse,datetime,json,re
 from pathlib import Path
 from playwright.sync_api import expect,sync_playwright
+from listener_ui_select import select_option
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True);a=p.parse_args();a.report.parent.mkdir(parents=True,exist_ok=True)
 source='嗨,萨姆,\n\n星期四三点见吧 午餐前我会把笔记寄出去 请将预算维持在50美元,如果需要改变时间,请告诉我.'
 reply='Hi Sam,\n\n周四下午三点见。午餐前我会把笔记寄出。请将预算控制在 50 美元以内。如需调整时间，请告知我。'
@@ -27,7 +28,7 @@ window.__factFixture=(cmd,args,mock)=>{window.__factCalls.push({cmd,args});
   page.goto(a.url,wait_until='networkidle');page.evaluate('(s)=>window.__factReply=s',reply)
   page.get_by_role('button',name='Open text workspace',exact=True).click();d=page.locator('dialog.ol-style-trial[open]')
   d.get_by_label('Your text',exact=True).fill(source)
-  d.locator('select:has(option[value="builtin.formal"])').select_option('builtin.formal')
+  select_option(d.get_by_role('combobox', name='Trial style', exact=True), 'builtin.formal')
   d.get_by_role('button',name=re.compile(r'^(?:Try this text|Process text|Generate draft|Preparing…)$'),exact=True).click()
   editor=d.get_by_label('Result text',exact=True);expect(editor).not_to_have_value('')
   actual=editor.input_value();r['actual']=actual

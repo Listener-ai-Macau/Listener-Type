@@ -5,18 +5,9 @@
   max-height: calc(100vh / var(--ol-font-scale, 1) - 64px);
   box-sizing: border-box;
   padding: 24px;
-  border: 1px solid var(--ol-line-strong);
-  border-radius: 20px;
-  background: var(--ol-surface);
-  color: var(--ol-ink);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.3);
   overflow: hidden;
 }
 .ol-style-trial[open] { display: flex; flex-direction: column; }
-.ol-style-trial::backdrop {
-  background: rgba(15, 17, 22, 0.4);
-  backdrop-filter: blur(6px);
-}
 .ol-style-trial-header {
   flex-shrink: 0;
   z-index: 2;
@@ -27,7 +18,6 @@
   margin: -24px -24px 0;
   padding: 24px 24px 12px;
   border-bottom: 1px solid var(--ol-line);
-  border-radius: 19px 19px 0 0;
   background: var(--ol-surface);
 }
 .ol-style-trial-header > button { flex-shrink: 0; }
@@ -162,15 +152,10 @@
   resize: vertical;
 }
 .ol-style-trial-picker { display: flex; align-items: center; gap: 12px; font-size: 13px; }
-.ol-style-trial-picker select {
-  min-width: 0;
-  flex: 1;
-  padding: 8px 10px;
-  border: 1px solid var(--ol-line-strong);
-  border-radius: 8px;
-  background: var(--ol-surface-2);
-  color: var(--ol-ink);
-  font: inherit;
+.ol-style-trial-picker > .ol-select-trigger { min-width: 0; flex: 1; }
+@media (max-width: 560px) {
+  .ol-style-trial-picker { flex-direction: column; align-items: stretch; gap: 6px; }
+  .ol-style-trial-picker > .ol-select-trigger { flex: none; }
 }
 .ol-style-trial-details { margin-top: 16px; font-size: 12px; color: var(--ol-ink-3); line-height: 1.65; }
 .ol-style-trial-details summary { cursor: pointer; }

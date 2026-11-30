@@ -6,6 +6,7 @@ model/native storage, microphone, clipboard, hardware or Owner desktop proof.
 import argparse,datetime,json,re
 from pathlib import Path
 from playwright.sync_api import expect,sync_playwright
+from listener_ui_select import select_option
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--url',required=True);p.add_argument('--report',type=Path,required=True);a=p.parse_args();a.report.parent.mkdir(parents=True,exist_ok=True)
 brief='Draft a short message to Mia asking her to confirm the review.'
 generated='Hi Mia, please confirm the review.'
@@ -32,17 +33,17 @@ window.__intentFixture=(cmd,args,mock)=>{window.__intentCalls.push({cmd,args});
    page.get_by_role('button',name='Open text workspace',exact=True).click();return page.locator('dialog.ol-style-trial[open]')
   def local_translation(d):
    d.get_by_role('button',name='Translate this result…',exact=True).click()
-   d.get_by_role('combobox',name='Translate output to',exact=True).select_option('简体中文')
-   d.get_by_role('combobox',name='Original language',exact=True).select_option('en')
+   select_option(d.get_by_role('combobox',name='Translate output to',exact=True), '简体中文')
+   select_option(d.get_by_role('combobox',name='Original language',exact=True), 'en')
    d.get_by_role('button',name='Translate',exact=True).click();expect(d.get_by_label('Result text',exact=True)).to_have_value(translated)
   d=open_workspace();expect(d.locator('[data-drafting-entry]')).to_be_visible()
   r['initialPublicPurposeHint']=d.locator('[data-drafting-entry] p').inner_text()
-  d.locator('[data-drafting-entry] button').click();style=d.locator('select:has(option[value="builtin.light"])');expect(style).not_to_have_value('builtin.raw');draft_style=style.input_value()
+  d.locator('[data-drafting-entry] button').click();style=d.get_by_role('combobox', name='Trial style', exact=True);expect(style).not_to_have_attribute('value', 'builtin.raw');draft_style=style.get_attribute('value')
   d.get_by_label('Your text',exact=True).fill(brief);d.get_by_role('button',name=re.compile(r'^(?:Try this text|Process text|Generate draft|Preparing…)$'),exact=True).click();expect(d.get_by_label('Result text',exact=True)).to_have_value(generated)
   d.get_by_label('Draft name',exact=True).fill('First drafted body');d.get_by_role('button',name='Save draft',exact=True).click();expect(d.get_by_role('button',name='Open this saved draft',exact=True)).to_have_count(1)
   local_translation(d);d.get_by_label('Result text',exact=True).fill(manual)
   before=page.evaluate('window.__intentCalls.length');d.get_by_role('button',name='Refine this translation…',exact=True).click()
-  expect(d.locator('select:has(option[value="builtin.light"])')).to_have_value('builtin.light')
+  expect(d.get_by_role('combobox', name='Trial style', exact=True)).to_have_attribute('value', 'builtin.light')
   expect(d.get_by_label('Your text',exact=True)).to_have_value(manual)
   expect(d.locator('[data-workspace-original] pre')).to_have_text(brief)
   expect(d.locator('[data-text-previous-step]')).to_contain_text(manual)
@@ -59,9 +60,9 @@ window.__intentFixture=(cmd,args,mock)=>{window.__intentCalls.push({cmd,args});
   saves=page.evaluate('window.__intentCalls.filter(x=>x.cmd==="save_text_draft").map(x=>x.args)');assert len(saves)==2 and saves[0]['text']==generated and saves[1]['text']==manual and saves[0]['id']!=saves[1]['id'] and all(x['original']==brief for x in saves)
   r['checks'].append('Only explicit second submit sends the current translated edit to Light; separate v1 saves retain generated first body, manual final body and exact first instruction input')
   page.screenshot(path=str(a.report.with_suffix('.png')));d.get_by_role('button',name='Close',exact=True).first.click()
-  d=open_workspace();d.get_by_label('Your text',exact=True).fill(generated);d.locator('select:has(option[value="builtin.formal"])').select_option('builtin.formal')
+  d=open_workspace();d.get_by_label('Your text',exact=True).fill(generated);select_option(d.get_by_role('combobox', name='Trial style', exact=True), 'builtin.formal')
   d.get_by_role('button',name=re.compile(r'^(?:Try this text|Process text|Generate draft|Preparing…)$'),exact=True).click();expect(d.get_by_label('Result text',exact=True)).to_have_value(generated);local_translation(d)
-  before=page.evaluate('window.__intentCalls.length');d.get_by_role('button',name='Refine this translation…',exact=True).click();expect(d.locator('select:has(option[value="builtin.formal"])')).to_have_value('builtin.formal')
+  before=page.evaluate('window.__intentCalls.length');d.get_by_role('button',name='Refine this translation…',exact=True).click();expect(d.get_by_role('combobox', name='Trial style', exact=True)).to_have_attribute('value', 'builtin.formal')
   calls=page.evaluate('window.__intentCalls')[before:];assert not any(x['cmd'].startswith('try_') or x['cmd'] in {'save_text_draft','set_active_style_pack'} for x in calls)
   r['checks'].append('An existing user-selected Formal style remains selected across translation refinement; only the instruction-drafting task gets a new default')
   r['passed']=True

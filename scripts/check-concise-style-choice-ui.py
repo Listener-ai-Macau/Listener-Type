@@ -5,6 +5,7 @@ Controlled text is not evidence of real language quality or native hardware.
 import argparse, json, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from listener_ui_select import select_option
 
 p = argparse.ArgumentParser()
 p.add_argument('--url', required=True)
@@ -56,7 +57,7 @@ with sync_playwright() as pw:
             return open_trial()
         trial = open_trial()
         picker = trial.get_by_role('combobox', name='Trial style', exact=True)
-        expect(picker).to_have_value('builtin.raw')
+        expect(picker).to_have_attribute('value', 'builtin.raw')
         short = trial.get_by_role('button', name='Make shorter', exact=True)
         expect(short).to_be_disabled()
         trial.get_by_label('Your text', exact=True).fill(source)
@@ -76,9 +77,9 @@ with sync_playwright() as pw:
         assert len(calls('create_style_pack_from_template')) == 1 and len(calls('try_style_pack_text')) == 1
         finish_add()
         expect(editor).to_have_value(output)
-        expect(picker).not_to_have_value('builtin.raw')
+        expect(picker).not_to_have_attribute('value', 'builtin.raw')
         expect(trial.locator('[data-style-trial-restored]')).to_have_count(0)
-        concise_id = picker.input_value()
+        concise_id = picker.get_attribute('value')
         assert len(calls('try_style_pack_text')) == 2
         assert calls('try_style_pack_text')[-1]['args'] == {'stylePackId': concise_id, 'rawText': source}
         created = calls('create_style_pack_from_template')
@@ -91,7 +92,7 @@ with sync_playwright() as pw:
         expect(trial.get_by_role('button', name='Saved draft', exact=True)).to_be_disabled()
         assert calls('save_text_draft')[-1]['args']['original'] == source
         assert calls('save_text_draft')[-1]['args']['text'] == output + ' Edited final.'
-        picker.select_option('builtin.raw')
+        select_option(picker, 'builtin.raw')
         expect(editor).to_have_value(source + ' Keep my edit.')
         trial.get_by_role('button', name='Make shorter', exact=True).click()
         expect(editor).to_have_value(output + ' Edited final.')
@@ -113,7 +114,7 @@ with sync_playwright() as pw:
         assert len(calls('try_style_pack_text')) == 4 and calls('try_style_pack_text')[-1]['args']['rawText'] == source + ' New draft.'
         assert len(calls('create_style_pack_from_template')) == 1
         checks.append('Changed source cannot reuse an older shorter result; one new explicit request and no duplicate preset')
-        picker.select_option('builtin.raw')
+        select_option(picker, 'builtin.raw')
         trial.get_by_label('Your text', exact=True).fill(source + ' Another draft.')
         trial.get_by_role('button', name='Make shorter', exact=True).click()
         expect(editor).to_have_value(output)
@@ -122,7 +123,7 @@ with sync_playwright() as pw:
         checks.append('Fresh shorter result for a changed draft remains fresh when switching to an already-created target style')
         trial.get_by_role('button', name='Close', exact=True).click()
         trial = open_trial()
-        expect(trial.get_by_role('combobox', name='Trial style', exact=True)).to_have_value('builtin.raw')
+        expect(trial.get_by_role('combobox', name='Trial style', exact=True)).to_have_attribute('value', 'builtin.raw')
         assert len(calls('create_style_pack_from_template')) == 1
         checks.append('Reopening keeps the saved inactive preset without silently changing the daily/default selection')
 
@@ -134,7 +135,7 @@ with sync_playwright() as pw:
         expect(trial.get_by_role('alert')).to_contain_text('Your draft is kept')
         expect(trial.get_by_label('Your text', exact=True)).to_have_value(source)
         expect(trial.get_by_label('Result text', exact=True)).to_have_value(source)
-        expect(trial.get_by_role('combobox', name='Trial style', exact=True)).to_have_value('builtin.raw')
+        expect(trial.get_by_role('combobox', name='Trial style', exact=True)).to_have_attribute('value', 'builtin.raw')
         assert len(calls('try_style_pack_text')) == 1
         checks.append('Failed preset save retains full source, selected style and previous result; no paid request')
         page.evaluate('window.__failAdd=false;window.__failService=true')
@@ -142,7 +143,7 @@ with sync_playwright() as pw:
         finish_add()
         expect(trial.get_by_role('alert')).to_contain_text('controlled request failure')
         expect(trial.get_by_label('Result text', exact=True)).to_have_value(source)
-        expect(trial.get_by_role('combobox', name='Trial style', exact=True)).to_have_value('builtin.raw')
+        expect(trial.get_by_role('combobox', name='Trial style', exact=True)).to_have_attribute('value', 'builtin.raw')
         page.evaluate('window.__failService=false')
         trial.get_by_role('button', name='Make shorter', exact=True).click()
         expect(trial.get_by_label('Result text', exact=True)).to_have_value(output)

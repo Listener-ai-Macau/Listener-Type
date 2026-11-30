@@ -1,3 +1,4 @@
+import { SelectLite } from './ui/SelectLite';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { deleteLocalDeviceLayout, listLocalDeviceLayouts, nativeDeviceLayoutsAvailable, saveLocalDeviceLayout } from '../lib/ipc';
@@ -81,9 +82,10 @@ export function DeviceLayoutsDialog({ initialProfile, initialKnob, initialPracti
       : field.bottom > bottom ? field.bottom - bottom : 0;
     container.scrollTop += delta / scale;
   }, [mapping.action, phraseMode]);
-  const gestureSelect = key !== 'knob' && <label>{t('deviceLayouts.gesture')}<select aria-label={t('deviceLayouts.gesture')} value={group} onChange={event => setGroup(event.target.value as Group)}>
-    {layoutGestures.map((value, i) => <option key={value} value={value}>{t(`settings.deviceKeys.gestures.${['singleClick','doubleClick','longPress'][i]}`)}</option>)}
-  </select></label>;
+  const gestureSelect = key !== 'knob' && <label>{t('deviceLayouts.gesture')}<SelectLite ariaLabel={t('deviceLayouts.gesture')} value={group} onChange={value => setGroup(value as Group)}
+    options={layoutGestures.map((value, i) => ({
+      value, label: t(`settings.deviceKeys.gestures.${['singleClick', 'doubleClick', 'longPress'][i]}`),
+    }))} /></label>;
   const remember = (id: string | null) => {
     if (!rememberSelection) return;
     try { if (id) sessionStorage.setItem(overviewLayoutKey, id); else sessionStorage.removeItem(overviewLayoutKey); } catch { /* A session hint must not block editing or saving. */ }
@@ -181,9 +183,12 @@ export function DeviceLayoutsDialog({ initialProfile, initialKnob, initialPracti
       <div hidden={practice || usePhrases}>
       <div className="ol-device-layout-toolbar">
         <label>{t('deviceLayouts.library')}
-          <select aria-label={t('deviceLayouts.library')} value={editing?.id ?? ''} disabled={loading} onChange={event => {
-            const value = layouts.find(layout => layout.id === event.target.value); attempt(() => reset(value));
-          }}><option value="">{t('deviceLayouts.newLayout')}</option>{layouts.map(layout => <option key={layout.id} value={layout.id}>{layout.name}</option>)}</select>
+          <SelectLite ariaLabel={t('deviceLayouts.library')} value={editing?.id ?? ''} disabled={loading}
+            onChange={id => attempt(() => reset(layouts.find(layout => layout.id === id)))}
+            options={[
+              { value: '', label: t('deviceLayouts.newLayout') },
+              ...layouts.map(layout => ({ value: layout.id, label: layout.name })),
+            ]} />
         </label>
         <Btn size="sm" variant="ghost" onClick={() => attempt(() => reset())}>{t('deviceLayouts.newLayout')}</Btn>
         <Btn size="sm" variant="ghost" onClick={() => attempt(() => reset(undefined, true))}>{t('deviceLayouts.writingStarter')}</Btn>
@@ -216,30 +221,28 @@ export function DeviceLayoutsDialog({ initialProfile, initialKnob, initialPracti
       <div ref={actionEditor} className="ol-device-layout-editor">
         <h3>{key === 'knob' ? t('settings.deviceKeys.knob.title') : t('deviceLayouts.key', { number: key.slice(3) })}</h3>
         {gestureSelect}
-        <label>{t('deviceLayouts.action')}<select aria-label={t('deviceLayouts.action')} value={mapping.action} onChange={event => {
-          const action = event.target.value as DeviceCustomKeyMapping['action'];
+        <label>{t('deviceLayouts.action')}<SelectLite ariaLabel={t('deviceLayouts.action')} value={mapping.action} onChange={value => {
+          const action = value as DeviceCustomKeyMapping['action'];
           revealActionDetails.current = true;
           edit({ ...mapping, action, shortcut: action === 'sendShortcut' ? mapping.shortcut ?? {primary:'F1',modifiers:[]} : mapping.shortcut });
-        }}>
-          {layoutActions.map(action => <option key={action} value={action}>{t(`settings.deviceKeys.actions.${action}`)}</option>)}
-        </select></label>
+        }}
+          options={layoutActions.map(value => ({ value, label: t(`settings.deviceKeys.actions.${value}`) }))} /></label>
         <div ref={actionDetails} className="ol-device-layout-action-details">
         {mapping.action === 'switchStyle' && <p role="note" className="ol-device-layout-hint">{t('keyActionHelp.switchStyle')}</p>}
         {mapping.action === 'pasteTemplate' && <label>{t('deviceLayouts.template')}<textarea rows={3} maxLength={2000} aria-label={t('deviceLayouts.template')} value={mapping.pasteTemplate} onChange={event => edit({...mapping,pasteTemplate:event.target.value})} /></label>}
-        {mapping.action === 'openApp' && <label>{t('deviceLayouts.page')}<select aria-label={t('deviceLayouts.page')} value={mapping.appPage} onChange={event => edit({...mapping,appPage:event.target.value as DeviceCustomKeyMapping['appPage']})}>
-          {layoutAppPages.map(page => <option value={page} key={page}>{t(`settings.deviceKeys.appPages.${page}`)}</option>)}
-        </select></label>}
+        {mapping.action === 'openApp' && <label>{t('deviceLayouts.page')}<SelectLite ariaLabel={t('deviceLayouts.page')} value={mapping.appPage} onChange={value => edit({...mapping,appPage:value as DeviceCustomKeyMapping['appPage']})}
+          options={layoutAppPages.map(value => ({ value, label: t(`settings.deviceKeys.appPages.${value}`) }))} /></label>}
         {mapping.action === 'openExternalApp' && <label>{t('deviceLayouts.applicationPath')}<input aria-label={t('deviceLayouts.applicationPath')} maxLength={512} value={mapping.externalAppPath} onChange={event => edit({...mapping,externalAppPath:event.target.value})} /></label>}
         {mapping.action === 'sendShortcut' && <>
-          <label>{t('deviceLayouts.primaryKey')}<select aria-label={t('deviceLayouts.primaryKey')} value={mapping.shortcut?.primary ?? 'F1'} onChange={event => edit({...mapping,shortcut:{primary:event.target.value,modifiers:mapping.shortcut?.modifiers ?? []}})}>
-            {primaryKeys.map(primary => <option key={primary} value={primary}>{primary}</option>)}
-          </select></label>
+          <label>{t('deviceLayouts.primaryKey')}<SelectLite ariaLabel={t('deviceLayouts.primaryKey')} value={mapping.shortcut?.primary ?? 'F1'} onChange={value => edit({...mapping,shortcut:{primary:value,modifiers:mapping.shortcut?.modifiers ?? []}})}
+            options={primaryKeys.map(value => ({ value, label: value }))} /></label>
           <div className="ol-device-layout-modifiers">{['ctrl','shift','alt','super'].map(modifier => <label key={modifier}><input type="checkbox" checked={mapping.shortcut?.modifiers.includes(modifier) ?? false} onChange={event => edit({...mapping,shortcut:{primary:mapping.shortcut?.primary ?? 'F1',modifiers:event.target.checked ? [...(mapping.shortcut?.modifiers ?? []),modifier] : (mapping.shortcut?.modifiers ?? []).filter(value => value !== modifier)}})} />{modifier === 'super' ? 'Win / Command' : modifier}</label>)}</div>
         </>}
         {key === 'knob' && <>
-          <label>{t('settings.deviceKeys.knob.gestures.rotate')}<select aria-label={t('settings.deviceKeys.knob.gestures.rotate')} value={knob} onChange={event => { setKnob(event.target.value as DeviceKnobRotationAction); markDirty(); }}>
-            {(['systemVolume','screenBrightness','disabled'] as const).map(value => <option key={value} value={value}>{t(`settings.deviceKeys.knob.actions.${value}`)}</option>)}
-          </select></label>
+          <label>{t('settings.deviceKeys.knob.gestures.rotate')}<SelectLite ariaLabel={t('settings.deviceKeys.knob.gestures.rotate')} value={knob} onChange={value => { setKnob(value as DeviceKnobRotationAction); markDirty(); }}
+            options={['systemVolume', 'screenBrightness', 'disabled'].map(value => ({
+              value, label: t(`settings.deviceKeys.knob.actions.${value}`),
+            }))} /></label>
           <p className="ol-device-layout-hint">{t('deviceLayouts.fixedKnob')}</p>
         </>}
         </div>

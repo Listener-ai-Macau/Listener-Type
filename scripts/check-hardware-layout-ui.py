@@ -2,6 +2,7 @@
 import argparse,json,re
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
+from listener_ui_select import select_option
 p=argparse.ArgumentParser();p.add_argument('--url',required=True);p.add_argument('--report',required=True,type=Path);a=p.parse_args();checks=[]
 with sync_playwright() as pw:
  b=pw.chromium.launch(headless=True,channel='msedge')
@@ -18,16 +19,16 @@ with sync_playwright() as pw:
   m.get_by_role('button',name=re.compile('^Key 1 ')).click();d.get_by_label('Layout name',exact=True).fill('My three presses')
   values=[('deviceCustomKeys','Single — 😀'),('deviceCustomKeyDoubleClicks','Double — 返信'),('deviceCustomKeyLongPresses','Hold — 保留\n条件')]
   for group,text in values:
-   d.get_by_label('Press',exact=True).select_option(group);d.get_by_label('Action',exact=True).select_option('pasteTemplate');d.get_by_label('Text to paste',exact=True).fill(text)
+   select_option(d.get_by_label('Press',exact=True), group);select_option(d.get_by_label('Action',exact=True), 'pasteTemplate');d.get_by_label('Text to paste',exact=True).fill(text)
   d.get_by_role('button',name='Save layout',exact=True).click();expect(d.get_by_role('status')).to_contain_text('Saved on this computer')
   d.get_by_role('button',name='Practice here',exact=True).click();area=d.get_by_role('region',name='Try your four keys',exact=True);field=area.get_by_label('Practice text',exact=True)
   for group,text in values:
-   field.fill('');area.get_by_label('Press to practice',exact=True).select_option(group);k=area.get_by_role('button',name=re.compile('^Key 1 '));expect(k.locator('.ol-device-key-phrase')).to_have_text(text);k.click();expect(field).to_have_value(text)
+   field.fill('');select_option(area.get_by_label('Press to practice',exact=True), group);k=area.get_by_role('button',name=re.compile('^Key 1 '));expect(k.locator('.ol-device-key-phrase')).to_have_text(text);k.click();expect(field).to_have_value(text)
   checks.append('single, double and hold each use their own saved Unicode/newline phrase; switching press does not mix mappings')
-  area.get_by_label('Press to practice',exact=True).select_option('deviceCustomKeys');field.fill('Keep my draft');field.press('Control+A');area.get_by_role('button',name=re.compile('^Key 1 ')).click();expect(field).to_have_value(values[0][1]);checks.append('ordinary focus and text selection survive clicking the press selector and practice key')
+  select_option(area.get_by_label('Press to practice',exact=True), 'deviceCustomKeys');field.fill('Keep my draft');field.press('Control+A');area.get_by_role('button',name=re.compile('^Key 1 ')).click();expect(field).to_have_value(values[0][1]);checks.append('ordinary focus and text selection survive clicking the press selector and practice key')
   d.get_by_role('button',name='Close',exact=True).click();entry.get_by_role('button',name='Design my key layout',exact=True).click();d.get_by_role('button',name='Practice here',exact=True).click();expect(field).to_have_value('')
   for group,text in values:
-   area.get_by_label('Press to practice',exact=True).select_option(group);expect(area.get_by_role('button',name=re.compile('^Key 1 ')).locator('.ol-device-key-phrase')).to_have_text(text)
+   select_option(area.get_by_label('Press to practice',exact=True), group);expect(area.get_by_role('button',name=re.compile('^Key 1 ')).locator('.ol-device-key-phrase')).to_have_text(text)
   checks.append('reopening saved layout retains all three mappings while temporary practice text is cleared')
   d.get_by_role('button',name='Configure & save',exact=True).click();m.get_by_role('button',name=re.compile('^Knob ')).click();assert m.locator('.ol-device-layout-photo span[data-selected=true]').inner_text()=='●';assert d.get_by_label('Press',exact=True).count()==0
   checks.append('knob preview uses its fixed single-click mapping; editable double/hold remain four-key actions only')

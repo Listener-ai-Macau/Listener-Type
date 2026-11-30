@@ -2,6 +2,7 @@
 import argparse, datetime, json, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from listener_ui_select import select_option
 
 p = argparse.ArgumentParser()
 p.add_argument('--url', required=True)
@@ -62,16 +63,16 @@ with sync_playwright() as pw:
         expect(quick.get_by_label('Your text',exact=True)).to_be_visible()
         check('Overview opens the draft directly without visiting style management or processing',not page.get_by_role('button',name='Import ZIP',exact=True).is_visible() and not any(x['cmd'] in ['try_style_pack_text','set_active_style_pack','start_dictation'] for x in page.evaluate('window.__trialLog')))
         quick.get_by_label('Your text',exact=True).fill('Keep my draft while choosing a style')
-        quick.get_by_role('combobox',name='Trial style').select_option('builtin.formal')
+        select_option(quick.get_by_role('combobox',name='Trial style'), 'builtin.formal')
         expect(quick.get_by_label('Your text',exact=True)).to_have_value('Keep my draft while choosing a style')
         check('Choosing a trial style preserves draft without changing the active style or sending text',not any(x['cmd'] in ['try_style_pack_text','set_active_style_pack'] for x in page.evaluate('window.__trialLog')))
-        quick.get_by_role('combobox',name='Trial style').select_option('builtin.structured')
+        select_option(quick.get_by_role('combobox',name='Trial style'), 'builtin.structured')
         # This browser fixture carries a saved non-factory description; display it verbatim.
         expect(quick.locator('[data-style-trial-purpose]')).to_have_text('适合多事项和多主题口述，自动整理为层次清楚的结构化输出。')
         quick.get_by_role('button',name='Add Everyday list for messages',exact=True).click()
         expect(quick.get_by_role('alert')).to_contain_text('Could not add the style')
         expect(quick.get_by_label('Your text',exact=True)).to_have_value('Keep my draft while choosing a style')
-        check('A failed optional style save keeps the existing selection and draft, and offers retry',quick.get_by_role('combobox').input_value()=='builtin.structured')
+        check('A failed optional style save keeps the existing selection and draft, and offers retry',quick.get_by_role('combobox').get_attribute('value')=='builtin.structured')
         page.evaluate("window.__addOutcome='pending'")
         quick.get_by_role('button',name='Add Everyday list for messages',exact=True).click()
         expect(quick.get_by_role('button',name='Adding style…',exact=True)).to_be_disabled()
@@ -84,7 +85,7 @@ with sync_playwright() as pw:
         import hashlib
         check('Optional everyday style saves the tested independent prompt without making it active',created['kind']=='imported' and created['baseMode']=='structured' and not created['active'] and hashlib.sha256(created['prompt'].encode()).hexdigest()=='999c281df2b68ad8c2594a1290da3c3cd49d70f1d8313550f7816664c8363103')
         check('Adding a style does not process text or change recording defaults',not any(x['cmd'] in ['try_style_pack_text','set_active_style_pack','save_style_pack'] for x in page.evaluate('window.__trialLog')))
-        quick.get_by_role('combobox').select_option('builtin.structured')
+        select_option(quick.get_by_role('combobox'), 'builtin.structured')
         quick.get_by_role('button',name='Choose saved Everyday list',exact=True).click()
         expect(quick.locator('[data-style-trial-title]')).to_have_text('Try Everyday list with your text')
         check('Choosing the saved optional style reuses it rather than adding a duplicate',len([x for x in page.evaluate('window.__trialLog') if x['cmd']=='create_style_pack_from_template'])==2)

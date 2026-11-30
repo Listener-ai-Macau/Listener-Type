@@ -1,3 +1,4 @@
+import { SelectLite } from './ui/SelectLite';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { copyExplicitText } from '../lib/ipc';
@@ -36,9 +37,11 @@ export function SavedLayoutPhrases({ layouts, selectedId, loading, error, onSele
     finally { running.current = false; if (alive.current) { setCopying(false); onBusy(false); } }
   };
   return <section className="ol-saved-layout-phrases" aria-label={t('savedPhrases.title')}>
-    <label>{t('deviceLayouts.library')}<select aria-label={t('deviceLayouts.library')} value={saved?.id ?? ''} disabled={loading || copying || !!error} onChange={event => onSelect(layouts.find(layout => layout.id === event.target.value))}>
-      <option value="">{t('savedPhrases.choose')}</option>{layouts.map(layout => <option key={layout.id} value={layout.id}>{layout.name}</option>)}
-    </select></label>
+    <label>{t('deviceLayouts.library')}<SelectLite ariaLabel={t('deviceLayouts.library')} value={saved?.id ?? ''} disabled={loading || copying || !!error} onChange={value => onSelect(layouts.find(layout => layout.id === value))}
+      options={[
+        { value: '', label: t('savedPhrases.choose') },
+        ...layouts.map(layout => ({ value: layout.id, label: layout.name })),
+      ]} /></label>
     {loading ? <p role="status">{t('common.loading')}</p> : error ? <p role="alert">{error}</p> : !phrases.length && <p className="ol-device-layout-hint">{t('savedPhrases.empty')}</p>}
     {phrases.map(phrase => <div key={phrase.id} className="ol-device-layout-editor">
       <h3>{phrase.key} · {phrase.gesture}</h3>

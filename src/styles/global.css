@@ -38,6 +38,47 @@ button {
   box-sizing: border-box;
 }
 
+/* Shared chrome for native dialogs and app overlays. */
+:is(.ol-modal-panel, .ol-style-trial, .ol-device-layout-dialog, .ol-history-clear-dialog) {
+  border: 1px solid var(--ol-line);
+  border-radius: 16px;
+  background: var(--ol-surface);
+  color: var(--ol-ink);
+  box-shadow: var(--ol-shadow-lg);
+}
+
+.ol-modal-overlay,
+:is(.ol-style-trial, .ol-device-layout-dialog, .ol-history-clear-dialog)::backdrop {
+  background: rgba(15, 17, 22, .36);
+  backdrop-filter: blur(8px) saturate(140%);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
+}
+
+.ol-modal-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  z-index: 50;
+  animation: ol-modal-fade .2s var(--ol-motion-soft);
+}
+
+.ol-modal-panel { animation: ol-modal-pop .28s var(--ol-motion-spring); }
+
+@keyframes ol-modal-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ol-modal-pop {
+  from { opacity: 0; transform: scale(.96) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.ol-select-trigger { min-width: 160px; }
+
 @keyframes ol-select-pop {
   from { opacity: 0; transform: translateY(-4px) scale(.98); }
   to   { opacity: 1; transform: translateY(0) scale(1); }
