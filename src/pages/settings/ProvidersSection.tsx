@@ -203,7 +203,11 @@ const ASR_PRESETS: ReadonlyArray<{ id: AsrPresetId; nameKey: string; baseUrl: st
 
 // ─── ProvidersSection ─────────────────────────────────────────────────
 
-export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false, textOnly = false, speechOnly = false }: { onOpenLocalAsr?: () => void; prioritizeTextService?: boolean; textOnly?: boolean; speechOnly?: boolean }) {
+export function ProvidersSection({ onOpenLocalAsr, textOnly = false, speechOnly = false }: {
+  onOpenLocalAsr?: () => void;
+  textOnly?: boolean;
+  speechOnly?: boolean;
+}) {
   const { t } = useTranslation();
   const { prefs, updatePrefs } = useHotkeySettings();
   // `*Provider` 立即跟随 <select> 改动（受控组件必须实时反映用户输入）；
@@ -351,19 +355,14 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
     p.id === committedAsrProvider && (p.id === 'local-qwen3' || isWindowsLocalAsrModel(p.id)));
   const asrCard = (
     <Card key="asr">
-        <div style={{ marginBottom: 10 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
           <SettingsHeading title={t('settings.providers.asrTitle')} description={speechOnly ? t('settings.providers.asrDesc') : undefined} />
-        </div>
-        {onOpenLocalAsr && (os === 'win' || os === 'mac') && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-            <div style={{ flex: '1 1 220px', fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>
-              {t('settings.providers.localSetupHint')}
-            </div>
+          {onOpenLocalAsr && (os === 'win' || os === 'mac') && (
             <Btn variant="ghost" size="sm" onClick={onOpenLocalAsr}>
               {t('settings.providers.localSetupAction')}
             </Btn>
-          </div>
-        )}
+          )}
+        </div>
         <SettingRow label={t('settings.providers.providerLabel')}>
           <SelectLite
             value={asrProvider}
@@ -478,7 +477,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
           key={`setup-guide:${committedLlmProvider}`}
           providerId={committedLlmProvider}
           providerName={t(`settings.providers.presets.${preset.nameKey}`)}
-          expanded={prioritizeTextService}
+          expanded={textOnly}
         />
         {codexOAuthSelected ? (
           <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', lineHeight: 1.6, margin: '2px 0 10px' }}>

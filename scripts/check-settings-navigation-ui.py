@@ -44,6 +44,7 @@ with sync_playwright() as playwright:
                 }
                 if (cmd === 'get_settings') return {
                     ...mock(),
+                    activeAsrProvider: 'companion-paraformer-large',
                     chineseScriptPreference: 'simplified',
                     outputLanguagePreference: 'zhCn',
                 };
@@ -83,6 +84,8 @@ with sync_playwright() as playwright:
             expect(page.get_by_text("旧版本地 JSON 凭据", exact=False)).to_have_count(0)
             expect(page.get_by_text("把声音识别成文字", exact=False)).to_have_count(0)
             expect(page.get_by_text("用于将口述实时转写为文本", exact=False)).to_have_count(0)
+            expect(speech_panel.get_by_text("Paraformer Large", exact=False)).to_be_visible()
+            expect(text_panel.locator("[data-provider-setup-guide]")).to_have_js_property("open", False)
             page.get_by_title("关闭", exact=True).click()
         checks.append("The Overview cards open one Providers page at their matching section, including re-entry.")
 

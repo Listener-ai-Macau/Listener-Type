@@ -161,7 +161,7 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
         >
           {section === 'recording' && <RecordingSection onSetupListener={onSetupListener} />}
           {section === 'device' && <DeviceSection />}
-          {section === 'providers' && <ProvidersSection prioritizeTextService={providerFocus === 'llm'} onOpenLocalAsr={() => {
+          {section === 'providers' && <ProvidersSection onOpenLocalAsr={() => {
             setProviderFocus(undefined);
             setSection('localAsr');
             contentRef.current?.scrollTo({ top: 0, behavior: 'auto' });

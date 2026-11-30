@@ -50,7 +50,7 @@ export function ProviderSettingsDialog({ kind, onClose }: {
     </div>
     <p className="ol-style-trial-hint">{t(`${copy}.setupReturn`)}</p>
     <fieldset disabled={saving} style={{ border: 0, padding: '0 4px 12px 0', margin: 0, minWidth: 0, minHeight: 0, overflowY: 'auto' }}>
-      <ProvidersSection prioritizeTextService={kind === 'text'} textOnly={kind === 'text'}
+      <ProvidersSection textOnly={kind === 'text'}
         speechOnly={kind === 'speech'} />
     </fieldset>
     {failed && <div role="alert"><p>{t(`${copy}.setupSaveFailed`)}</p>

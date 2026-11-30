@@ -1169,7 +1169,6 @@ export const en: typeof zhCN = {
         "other": "For this service, use the account owner’s setup and billing instructions. Confirm that its endpoint, model and plan allow this use; a subscription name alone does not establish API access or included usage.",
         "cost": "Text processing can be billed separately by the provider. Prices depend on the model and usage; no fixed per-message price or allowance is bundled with the hardware."
       },
-      localSetupHint: 'Prefer recognition on this computer? No ASR API key is needed. First prepare a local runtime and model; downloads and disk space are required.',
       localSetupAction: 'Set up local recognition',
       asrProviderDesc: 'Switching providers automatically loads the matching credentials.',
       asrTitle: 'ASR (transcription)',
