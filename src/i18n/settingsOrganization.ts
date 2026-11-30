@@ -2,26 +2,26 @@ export const settingsOrganizationMessages = {
   'zh-CN': {
     streamingHintWindows: '识别过程中逐段输入到当前文字框；关闭后，等录音结束再输入。',
     capsuleAndSound: '胶囊与声音', insertionCompatibility: '插入兼容性',
-    deviceMaintenance: '固件与维护', deviceMaintenanceDesc: '需要更新或恢复设备时再展开。日常录音无需操作。',
+    deviceMaintenance: '固件与维护',
   },
   'zh-TW': {
     streamingHintWindows: '辨識過程中逐段輸入到目前文字框；關閉後，等錄音結束再輸入。',
     capsuleAndSound: '膠囊與聲音', insertionCompatibility: '輸入相容性',
-    deviceMaintenance: '韌體與維護', deviceMaintenanceDesc: '需要更新或復原裝置時再展開。日常錄音無需操作。',
+    deviceMaintenance: '韌體與維護',
   },
   en: {
     streamingHintWindows: 'Insert text into the current field as recognition progresses. When off, insert after recording ends.',
     capsuleAndSound: 'Capsule & sound', insertionCompatibility: 'Insertion compatibility',
-    deviceMaintenance: 'Firmware & maintenance', deviceMaintenanceDesc: 'Open when updating or recovering a device. Not needed for everyday recording.',
+    deviceMaintenance: 'Firmware & maintenance',
   },
   ja: {
     streamingHintWindows: '認識中に現在の入力欄へ順次入力します。オフの場合は録音終了後に入力します。',
     capsuleAndSound: 'カプセルと音', insertionCompatibility: '入力の互換性',
-    deviceMaintenance: 'ファームウェアと保守', deviceMaintenanceDesc: 'デバイスの更新や復旧が必要なときに開きます。通常の録音では不要です。',
+    deviceMaintenance: 'ファームウェアと保守',
   },
   ko: {
     streamingHintWindows: '인식 중 현재 입력란에 텍스트를 순서대로 입력합니다. 끄면 녹음이 끝난 후 입력합니다.',
     capsuleAndSound: '캡슐 및 소리', insertionCompatibility: '입력 호환성',
-    deviceMaintenance: '펌웨어 및 유지 관리', deviceMaintenanceDesc: '기기를 업데이트하거나 복구할 때 여세요. 일상적인 녹음에는 필요하지 않습니다.',
+    deviceMaintenance: '펌웨어 및 유지 관리',
   },
 };

@@ -213,7 +213,7 @@ export function DeviceSection() {
       onRead={acceptSettings}
       onConnectionIssue={reportConnectionIssue}
     />
-    <Collapsible title={t('settingsOrganization.deviceMaintenance')} desc={t('settingsOrganization.deviceMaintenanceDesc')} deferMount>
+    <Collapsible title={t('settingsOrganization.deviceMaintenance')} defaultOpen>
       <FirmwareOtaPanel supported={detectOS() === 'win'} />
     </Collapsible>
   </>;

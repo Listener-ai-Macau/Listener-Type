@@ -122,6 +122,18 @@ with sync_playwright() as playwright:
         expect(page.get_by_role("option")).to_have_count(3)
         source.press("Escape")
         nav.get_by_role("button", name="设备", exact=True).click()
+        firmware = page.get_by_role("button", name="固件与维护", exact=True)
+        choose_firmware = page.get_by_role("button", name="选择固件 ZIP", exact=True)
+        expect(firmware).to_have_attribute("aria-expanded", "true")
+        expect(choose_firmware).to_be_visible()
+        expect(page.get_by_role("button", name="开始更新", exact=True)).to_be_disabled()
+        firmware.click()
+        expect(firmware).to_have_attribute("aria-expanded", "false")
+        expect(choose_firmware).to_have_count(0)
+        firmware.click()
+        expect(firmware).to_have_attribute("aria-expanded", "true")
+        expect(choose_firmware).to_be_visible()
+        checks.append("Firmware maintenance opens by default and can be collapsed and reopened without starting an update.")
         page.wait_for_function("window.listenerSettingsReads.length > 0")
         assert page.evaluate("window.listenerSettingsReads[0]") == "ble:live"
         transport = page.get_by_role("combobox", name="连接方式", exact=True)
@@ -175,6 +187,7 @@ with sync_playwright() as playwright:
         calls = page.evaluate("window.listenerTestCalls")
         assert "get_settings" in calls
         assert not any(command.startswith(("set_", "prepare_", "start_")) for command in calls), calls
+        assert not any(command.startswith(("load_firmware_", "load_wired_firmware_", "flash_wired_", "transfer_firmware_", "repair_wired_")) for command in calls), calls
         checks.append("Opening settings does not write settings, prepare a model or start recording.")
     finally:
         browser.close()
