@@ -46,9 +46,12 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
     const content = contentRef.current;
     if (!content) return;
     const anchor = advancedAnchor && content.querySelector(`[data-advanced-section="${advancedAnchor}"]`);
+    const textProviders = section === 'providers' && providerFocus === 'llm'
+      ? content.querySelector<HTMLElement>('[data-provider-panel="text"]')
+      : null;
     const top = anchor
       ? anchor.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop
-      : 0;
+      : textProviders?.offsetTop ?? 0;
     content.scrollTo({ top, behavior: 'auto' });
   }, [section, providerFocus, advancedAnchor]);
   const [pillRect, setPillRect] = useState<{ top: number; height: number } | null>(null);
@@ -149,6 +152,7 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
             display: 'flex',
             flexDirection: 'column',
             gap: 12,
+            ...(section === 'providers' ? { position: 'relative' } : {}),
             // paddingBottom: 滚到底时让最后一张 Card / Collapsible 的 border + box-shadow
             // 不被滚动容器底边吃掉。16 跟 var(--ol-shadow-sm) 的扩散距离 + Card chrome 留白
             // 匹配，视觉上跟顶部 toolbar 的呼吸感对齐。
@@ -158,6 +162,7 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
           {section === 'recording' && <RecordingSection onSetupListener={onSetupListener} />}
           {section === 'device' && <DeviceSection />}
           {section === 'providers' && <ProvidersSection prioritizeTextService={providerFocus === 'llm'} onOpenLocalAsr={() => {
+            setProviderFocus(undefined);
             setSection('localAsr');
             contentRef.current?.scrollTo({ top: 0, behavior: 'auto' });
           }} />}

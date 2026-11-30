@@ -8,7 +8,6 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { ProviderSetupGuide } from '../../components/ProviderSetupGuide';
-import { ProviderPurposePanels } from '../../components/ProviderPurposePanels';
 import { detectOS } from '../../components/WindowChrome';
 import {
   listProviderModels,
@@ -353,7 +352,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
   const asrCard = (
     <Card key="asr">
         <div style={{ marginBottom: 10 }}>
-          <SettingsHeading title={t('settings.providers.asrTitle')} description={t('settings.providers.asrDesc')} />
+          <SettingsHeading title={t('settings.providers.asrTitle')} description={speechOnly ? t('settings.providers.asrDesc') : undefined} />
         </div>
         {onOpenLocalAsr && (os === 'win' || os === 'mac') && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 12 }}>
@@ -459,7 +458,7 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
   const llmCard = (
     <Card key="llm">
         <div style={{ marginBottom: 10 }}>
-          <SettingsHeading title={t('settings.providers.llmTitle')} description={t('settings.providers.llmDesc')} />
+          <SettingsHeading title={t('settings.providers.llmTitle')} description={textOnly ? t('settings.providers.llmDesc') : undefined} />
         </div>
         {/* desc 已去掉——'选择后将自动填入 Base URL 默认值' 在 180px label 列必换行成两行，
             视觉上 label 区出现"字体单独占一行"。下拉自身已经表达了"切换"含义，desc 冗余。 */}
@@ -505,8 +504,12 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
         <ProviderTools key={committedLlmProvider} kind="llm" modelAccount="ark.model_id" onModelSelected={() => setLlmModelRevision(v => v + 1)} />
       </Card>
   );
-  return <ProviderPurposePanels speech={asrCard} text={llmCard} prioritizeText={prioritizeTextService}
-    textOnly={textOnly} speechOnly={speechOnly} />;
+  if (textOnly) return llmCard;
+  if (speechOnly) return asrCard;
+  return <>
+    <section aria-label={t('settings.providers.asrTitle')} data-provider-panel="speech">{asrCard}</section>
+    <section aria-label={t('settings.providers.llmTitle')} data-provider-panel="text">{llmCard}</section>
+  </>;
 }
 
 // ─── Provider Proxy Settings ──────────────────────────────────────────
