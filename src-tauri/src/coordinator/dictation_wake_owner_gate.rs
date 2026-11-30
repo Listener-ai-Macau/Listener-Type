@@ -631,7 +631,7 @@ fn maybe_start_phrase_owner_recovery(
 
 #[cfg(all(target_os = "windows", feature = "target-speaker-extraction"))]
 fn start_target_wake_extraction(
-    inner: &Arc<Inner>,
+    _inner: &Arc<Inner>,
     candidate: &mut BufferedSpeakerCandidate,
     phrase: &str,
     embedded_session_id: u32,
@@ -654,15 +654,14 @@ fn start_target_wake_extraction(
         }
     };
     let pcm = candidate.pcm.clone();
-    let recovery_inner = Arc::clone(inner);
     let recovery_phrase = phrase.to_string();
     candidate.target_wake_extraction_task = Some(WakeRecoveryTask::spawn_cancellable(
         move |cancelled| crate::asr::target_speaker_extraction::extract_enrolled_owner_wake_candidate_cancellable(
             &pcm, embedding, &cancelled,
         ),
-        move |extracted| async move {
+        move |extracted, cancelled| async move {
             evaluate_target_wake_extraction(
-                &recovery_inner, extracted, &recovery_phrase, embedded_session_id,
+                extracted, &recovery_phrase, embedded_session_id, cancelled,
             ).await
         },
     ));
@@ -757,13 +756,15 @@ const fn target_wake_extraction_terminal_wait_ms(lazy_terminal_start: bool) -> u
 
 #[cfg(all(target_os = "windows", feature = "target-speaker-extraction"))]
 async fn evaluate_target_wake_extraction(
-    inner: &Arc<Inner>,
     extracted: crate::asr::target_speaker_extraction::ExtractedWakeCandidate,
     phrase: &str,
     embedded_session_id: u32,
+    cancelled: Arc<AtomicBool>,
 ) -> Result<EvaluatedTargetWakeExtraction, String> {
-    let confirmation_task = spawn_local_wake_confirmation(
-        inner,
+    if cancelled.load(Ordering::Acquire) {
+        return Err("wake extraction retired".to_string());
+    }
+    let confirmation_task = spawn_attached_local_wake_confirmation(
         LocalWakeConfirmationDiagnosticContext {
             embedded_session_id,
             attempt: None,
@@ -773,10 +774,14 @@ async fn evaluate_target_wake_extraction(
         extracted.pcm.clone(),
         phrase.to_string(),
         true,
+        Some(Arc::clone(&cancelled)),
     );
     let verify_pcm = extracted.pcm;
     let verify_phrase = phrase.to_string();
     let verification_task = tauri::async_runtime::spawn_blocking(move || {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("wake extraction retired".to_string());
+        }
         crate::speaker_verification::verify(&verify_pcm, &verify_phrase)
     });
     let (confirmation, verification) = tokio::join!(confirmation_task, verification_task);

@@ -720,10 +720,34 @@ impl PasteReceipt {
 
         let caret_end = reader.filter(|_| same_target == Some(true))
             .and_then(|reader| reader.caret_at_end().ok());
-        session_range_rejection(
+        let rejection = session_range_rejection(
             owned, self.observation.consumed, self.observed_document.as_deref(),
             scope.session_id, &scope.previous_body, before, same_target, caret_end,
-        )
+        );
+        #[cfg(target_os = "windows")]
+        if rejection == Some("document_changed") && allow_caret_continuation && !scope.replace {
+            if let (Some(previous), Some((current, selected))) = (self.observed_document.as_deref(), before) {
+                let boundary_preserved = unique_terminal_body(previous, &scope.previous_body)
+                    && unique_terminal_body(current, &scope.previous_body);
+                let document_stable = boundary_preserved && caret_end == Some(true)
+                    && selected.is_empty()
+                    && reader.and_then(|reader| reader.before().ok()).is_some_and(|(fresh, selection)|
+                        fresh == current && selection.is_empty());
+                if document_stable {
+                    log::info!(
+                        "[insertion] ordinary append retains same editor boundary after prefix edit session_id={}",
+                        scope.session_id
+                    );
+                    return None;
+                }
+                log::info!(
+                    "[insertion] ordinary append document comparison session_id={} previous_chars={} current_chars={} prior_body_at_both_unique_ends={} caret_at_end={caret_end:?}",
+                    scope.session_id, previous.chars().count(), current.chars().count(),
+                    boundary_preserved
+                );
+            }
+        }
+        rejection
     }
 
     fn observe_session_document(&mut self, after: &str, caret_at_end: Option<bool>) {
@@ -1691,6 +1715,13 @@ fn session_document_proves_range(expected: Option<&str>, body: &str, payload: &s
     (expected == Some(after) || (!strict && body == payload && after == payload
         && proof == Some(PasteReceiptProof::WholePayloadDocument)))
         && (after.ends_with(body) || after.trim_end_matches(['\r', '\n']).ends_with(body))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn unique_terminal_body(document: &str, body: &str) -> bool {
+    let document = document.trim_end_matches(['\r', '\n']);
+    !body.is_empty() && document.strip_suffix(body).is_some_and(|prefix|
+        document.find(body) == Some(prefix.len()))
 }
 
 /// Mutation authorization is stricter than a historical paste receipt. A
@@ -2825,6 +2856,18 @@ mod session_range_tests {
         assert_eq!(reason(Some((document, "")), Some(true), Some(false)), Some("caret_moved"));
         assert_eq!(reason(Some(("edited", "")), Some(true), Some(true)), Some("document_changed"));
         assert_eq!(reason(Some((document, "")), Some(true), Some(true)), None);
+    }
+
+    #[test]
+    fn append_boundary_survives_an_edited_prefix_but_not_a_lost_or_duplicate_body() {
+        let body = "原先上屏的句子。";
+        assert!(unique_terminal_body(&format!("已有前文\n{body}"), body));
+        assert!(unique_terminal_body(&format!("编辑过的前文\n{body}\r\n"), body));
+        assert!(!unique_terminal_body("发出消息后出现的新输入", body));
+        assert!(!unique_terminal_body("编辑过的前文。原先上屏的词组。", body));
+        assert!(!unique_terminal_body(&format!("{body}另一处重复{body}"), body));
+        assert!(!unique_terminal_body("anything", ""));
+        assert!(!unique_terminal_body("aaaaa", "aaa"), "overlapping occurrences are still ambiguous");
     }
 
     #[test]

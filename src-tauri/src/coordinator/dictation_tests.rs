@@ -1802,6 +1802,7 @@ fn diagnostic_stage2_captured_pcm_once() {
             input,
             &phrase,
             "primary",
+            None,
         )
         .expect("captured PCM local confirmation");
         let (request_id, transcript_text) = super::take_last_local_wake_diagnostic_result()
@@ -1974,6 +1975,7 @@ fn diagnostic_source_capture_gain_boundary_once() {
         source_fragment,
         &phrase,
         "source-production-gain",
+        None,
     )
     .expect("confirm source fragment through production gain");
     let (source_gain_request_id, source_gain_transcript) =
@@ -17196,7 +17198,7 @@ fn terminal_ladder_yields_to_starving_live_stage2_confirmation() {
         .unwrap_or(terminal_body.len());
     let terminal_body = &terminal_body[..terminal_end];
     assert!(
-        terminal_body.contains("WAKE_LIVE_STAGE2_STARVING.load"),
+        terminal_body.contains("WakeStage2Lane::TerminalRaw.preferred_confirmation_waiting()"),
         "the terminal ladder must check the live starvation counter at each window boundary"
     );
     assert!(
@@ -17213,12 +17215,12 @@ fn terminal_ladder_yields_to_starving_live_stage2_confirmation() {
         .unwrap_or(confirm_body.len());
     let confirm_body = &confirm_body[..confirm_end];
     assert!(
-        confirm_body.contains("let is_live_stream_branch = context.branch.starts_with(\"streaming-\")"),
-        "starvation counting must be scoped to live streaming branches"
+        confirm_body.contains("context.branch.starts_with(\"streaming-\")"),
+        "live streaming requests must select the live lane"
     );
     assert!(
-        confirm_body.contains("LiveStage2StarvingGuard::arm()"),
-        "a busy-rejected live confirm must arm the RAII starvation guard"
+        confirm_body.contains("waiter_count.map(WakeStage2WaitingGuard::arm)"),
+        "a busy live or extracted confirmation must register for handoff"
     );
     assert!(
         confirm_body.contains("TERMINAL_CONFIRM_YIELD_TO_LIVE_MS.max(LOCAL_WAKE_HELPER_BUSY_RETRY_BUDGET_MS)"),
@@ -17228,7 +17230,7 @@ fn terminal_ladder_yields_to_starving_live_stage2_confirmation() {
     // 计数器自身：arm 抬升、drop 归零（任何提前 return 都不卡高位）。
     let before = super::WAKE_LIVE_STAGE2_STARVING.load(std::sync::atomic::Ordering::Relaxed);
     {
-        let _guard = super::LiveStage2StarvingGuard::arm();
+        let _guard = super::WakeStage2WaitingGuard::arm(&super::WAKE_LIVE_STAGE2_STARVING);
         assert_eq!(
             super::WAKE_LIVE_STAGE2_STARVING.load(std::sync::atomic::Ordering::Relaxed),
             before + 1
@@ -22696,4 +22698,31 @@ fn revised_local_preview_can_append_at_a_unique_final_seam() {
     assert!(pause_early_anchored_tail(
         "We could review the existing controllers before signing off.", english, &key(english), true,
     ).is_none());
+}
+
+#[test]
+fn wake_helper_hands_raw_terminal_work_to_extracted_owner_after_live() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use super::{WakeStage2Lane, WakeStage2WaitingGuard};
+
+    let live = AtomicUsize::new(0);
+    let extracted = AtomicUsize::new(0);
+    let waiting = |lane: WakeStage2Lane| lane.should_yield(
+        live.load(Ordering::Relaxed) > 0,
+        extracted.load(Ordering::Relaxed) > 0,
+    );
+    assert!(!waiting(WakeStage2Lane::TerminalRaw));
+
+    let extracted_request = WakeStage2WaitingGuard::arm(&extracted);
+    assert!(waiting(WakeStage2Lane::TerminalRaw));
+    assert!(!waiting(WakeStage2Lane::ExtractedOwner));
+    let live_request = WakeStage2WaitingGuard::arm(&live);
+    assert!(waiting(WakeStage2Lane::ExtractedOwner));
+    assert!(!waiting(WakeStage2Lane::Live));
+
+    drop(live_request);
+    assert!(!waiting(WakeStage2Lane::ExtractedOwner));
+    assert!(waiting(WakeStage2Lane::TerminalRaw));
+    drop(extracted_request);
+    assert!(!waiting(WakeStage2Lane::TerminalRaw));
 }

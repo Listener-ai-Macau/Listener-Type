@@ -16,19 +16,20 @@ impl<T: Send + 'static> WakeRecoveryTask<T> {
         V: FnOnce(E) -> R + Send + 'static,
         R: std::future::Future<Output = Result<T, String>> + Send + 'static,
     {
-        Self::spawn_cancellable(move |_| extract(), evaluate)
+        Self::spawn_cancellable(move |_| extract(), move |sample, _| evaluate(sample))
     }
 
     fn spawn_cancellable<E, F, V, R>(extract: F, evaluate: V) -> Self
     where
         E: Send + 'static,
         F: FnOnce(Arc<AtomicBool>) -> Result<E, String> + Send + 'static,
-        V: FnOnce(E) -> R + Send + 'static,
+        V: FnOnce(E, Arc<AtomicBool>) -> R + Send + 'static,
         R: std::future::Future<Output = Result<T, String>> + Send + 'static,
     {
         let (ready, extraction_ready) = tokio::sync::oneshot::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let extraction_cancelled = Arc::clone(&cancelled);
+        let evaluation_cancelled = Arc::clone(&cancelled);
         let task = tauri::async_runtime::spawn(async move {
             let extracted = tauri::async_runtime::spawn_blocking(move || {
                 if extraction_cancelled.load(Ordering::Acquire) {
@@ -39,7 +40,7 @@ impl<T: Send + 'static> WakeRecoveryTask<T> {
                 .await
                 .map_err(|error| format!("wake extraction task failed: {error}"));
             let _ = ready.send(());
-            evaluate(extracted??).await
+            evaluate(extracted??, evaluation_cancelled).await
         });
         Self { extraction_ready, task: Some(task), cancelled }
     }

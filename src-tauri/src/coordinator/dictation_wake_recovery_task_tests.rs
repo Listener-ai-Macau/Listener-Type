@@ -16,7 +16,7 @@ fn retired_queued_wake_extraction_skips_native_work_after_its_queue_opens() {
             ).err();
             let _ = finished.send(retired);
             Ok(())
-        }, |_| async { Ok(()) });
+        }, |_, _| async { Ok(()) });
         tokio::time::timeout(Duration::from_secs(2), started).await.unwrap().unwrap();
         drop(task);
         release.send(()).unwrap();
@@ -31,8 +31,29 @@ fn current_queued_wake_extraction_keeps_its_live_token_and_result() {
         let task = WakeRecoveryTask::spawn_cancellable(|cancelled| {
             assert!(!cancelled.load(Ordering::Acquire));
             Ok(41)
-        }, |value| async move { Ok(value + 1) });
+        }, |value, cancelled| async move {
+            assert!(!cancelled.load(Ordering::Acquire));
+            Ok(value + 1)
+        });
         assert_eq!(task.result().await.unwrap(), 42);
+    });
+}
+
+#[test]
+fn retired_recovery_signals_confirmation_waiting_for_the_helper() {
+    tauri::async_runtime::block_on(async {
+        let (started, notice) = tokio::sync::oneshot::channel();
+        let recovery = WakeRecoveryTask::spawn_cancellable(
+            |_| Ok(()),
+            move |_, cancelled| async move {
+                started.send(cancelled).unwrap();
+                std::future::pending::<Result<(), String>>().await
+            },
+        );
+        let cancelled = tokio::time::timeout(Duration::from_secs(2), notice).await.unwrap().unwrap();
+        assert!(!cancelled.load(Ordering::Acquire));
+        drop(recovery);
+        assert!(cancelled.load(Ordering::Acquire));
     });
 }
 

@@ -118,22 +118,56 @@ static WAKE_LIVE_STAGE2_STARVING: std::sync::atomic::AtomicUsize =
 /// 判定无限饿死——超时照常发下一窗。
 const TERMINAL_CONFIRM_YIELD_TO_LIVE_MS: u64 = 2_000;
 
-/// RAII：活窗提交从首次 busy 起计饿，作用域结束（拿到 helper / 放弃 /
-/// 出错）自动归零，任何提前 return 都不会把计数器卡在高位。
-struct LiveStage2StarvingGuard {
-    _private: (),
-}
+// An extracted owner window retains its place behind live work while the
+// current raw terminal inference completes.
+static WAKE_EXTRACTED_STAGE2_WAITING: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
-impl LiveStage2StarvingGuard {
-    fn arm() -> Self {
-        WAKE_LIVE_STAGE2_STARVING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { _private: () }
+struct WakeStage2WaitingGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> WakeStage2WaitingGuard<'a> {
+    fn arm(waiters: &'a std::sync::atomic::AtomicUsize) -> Self {
+        waiters.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(waiters)
     }
 }
 
-impl Drop for LiveStage2StarvingGuard {
+impl Drop for WakeStage2WaitingGuard<'_> {
     fn drop(&mut self) {
-        WAKE_LIVE_STAGE2_STARVING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WakeStage2Lane {
+    TerminalRaw,
+    ExtractedOwner,
+    Live,
+}
+
+impl WakeStage2Lane {
+    fn should_yield(self, live_waiting: bool, extracted_waiting: bool) -> bool {
+        match self {
+            Self::TerminalRaw => live_waiting || extracted_waiting,
+            Self::ExtractedOwner => live_waiting,
+            Self::Live => false,
+        }
+    }
+
+    fn preferred_confirmation_waiting(self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.should_yield(
+            WAKE_LIVE_STAGE2_STARVING.load(Relaxed) > 0,
+            WAKE_EXTRACTED_STAGE2_WAITING.load(Relaxed) > 0,
+        )
+    }
+
+    fn waiter_count(self) -> Option<&'static std::sync::atomic::AtomicUsize> {
+        match self {
+            Self::TerminalRaw => None,
+            Self::ExtractedOwner => Some(&WAKE_EXTRACTED_STAGE2_WAITING),
+            Self::Live => Some(&WAKE_LIVE_STAGE2_STARVING),
+        }
     }
 }
 
@@ -3834,6 +3868,7 @@ fn run_local_wake_confirmation_once(
     pcm: &[u8],
     phrase: &str,
     phase: &'static str,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LocalWakeConfirmation, String> {
     let snapshot_pcm_ms = pcm.len() / 32;
     // Boost toward KWS/ASR training levels (min 8x): candidate PCM arrives far
@@ -3853,48 +3888,61 @@ fn run_local_wake_confirmation_once(
         pcm.len() / 32,
         boosted.len() / 32,
     );
-    // 活窗分支在 busy 重试期间挂饿死计数：terminal 梯子看到会让位（见
-    // confirm_terminal_local_windows）。terminal 分支自己不计数——它就是
-    // 常见的占有人，计了会自我等待。让位要能交接：terminal 当前格推理
-    // ≤1s 就结束、随后停在窗口边界等计数归零，活窗的 busy 耐心必须覆盖
-    // 这个交接窗（360ms 等不到），放宽到与让位上限同宽的 2s；terminal
-    // 分支维持 360ms 短预算，不会被反向下游堵死。
-    let is_live_stream_branch = context.branch.starts_with("streaming-");
-    let busy_deadline = Instant::now()
-        + Duration::from_millis(if is_live_stream_branch {
-            TERMINAL_CONFIRM_YIELD_TO_LIVE_MS.max(LOCAL_WAKE_HELPER_BUSY_RETRY_BUDGET_MS)
-        } else {
-            LOCAL_WAKE_HELPER_BUSY_RETRY_BUDGET_MS
-        });
-    let mut live_starving: Option<LiveStage2StarvingGuard> = None;
+    let lane = if context.branch.starts_with("streaming-") {
+        WakeStage2Lane::Live
+    } else if context.branch == "target-extraction" {
+        WakeStage2Lane::ExtractedOwner
+    } else {
+        WakeStage2Lane::TerminalRaw
+    };
+    // The helper handles one request. At a window boundary hand it to live
+    // audio first, then to an already extracted owner candidate. A raw
+    // terminal window can keep its current inference but cannot retake it
+    // ahead of either waiter.
+    let waiter_count = lane.waiter_count();
+    let busy_budget = waiter_count.map_or(LOCAL_WAKE_HELPER_BUSY_RETRY_BUDGET_MS, |_| {
+        TERMINAL_CONFIRM_YIELD_TO_LIVE_MS.max(LOCAL_WAKE_HELPER_BUSY_RETRY_BUDGET_MS)
+    });
+    let busy_deadline = Instant::now() + Duration::from_millis(busy_budget);
+    let mut waiting = None;
     let result = loop {
-        match crate::asr::local::wake_helper::confirm_if_ready(&boosted, phrase, Duration::from_secs(4)) {
-            Err(err)
-                if crate::asr::local::wake_helper::is_busy_error(&err)
-                    && Instant::now() < busy_deadline =>
-            {
-                if is_live_stream_branch && live_starving.is_none() {
-                    log::info!(
-                        "[wake-phrase] live stage2 confirm starving on busy helper embedded_session_id={} branch={} attempt={} phase={}",
-                        context.embedded_session_id,
-                        context.branch,
-                        context
-                            .attempt
-                            .map(|value| value.to_string())
-                            .unwrap_or_else(|| "terminal".to_string()),
-                        phase,
-                    );
-                    live_starving = Some(LiveStage2StarvingGuard::arm());
-                }
-                std::thread::sleep(Duration::from_millis(
-                    LOCAL_WAKE_HELPER_BUSY_RETRY_INTERVAL_MS,
-                ));
-            }
-            result => break result,
+        if cancelled.is_some_and(|token| token.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err("wake extraction retired".to_string());
         }
+        let result = if lane.preferred_confirmation_waiting() {
+            None
+        } else {
+            Some(crate::asr::local::wake_helper::confirm_if_ready(
+                &boosted,
+                phrase,
+                Duration::from_secs(4),
+            ))
+        };
+        if let Some(result) = result {
+            if !result.as_ref().is_err_and(|error|
+                crate::asr::local::wake_helper::is_busy_error(error))
+            {
+                break result;
+            }
+        }
+        if Instant::now() >= busy_deadline {
+            return Err("local wake confirmation failed: local_wake_helper_busy".to_string());
+        }
+        if waiting.is_none() {
+            waiting = waiter_count.map(WakeStage2WaitingGuard::arm);
+            if waiting.is_some() {
+                log::info!(
+                    "[wake-phrase] stage2 awaiting helper handoff embedded_session_id={} branch={} phase={}",
+                    context.embedded_session_id,
+                    context.branch,
+                    phase,
+                );
+            }
+        }
+        std::thread::sleep(Duration::from_millis(LOCAL_WAKE_HELPER_BUSY_RETRY_INTERVAL_MS));
     }
     .map_err(|err| format!("local wake confirmation failed: {err}"))?;
-    drop(live_starving);
+    drop(waiting);
     log::info!(
         "[wake-phrase] stage2 helper result embedded_session_id={} attempt={} branch={} phase={} request_id={} matched={} phrase_relation={:?} transcript_chars={} phonetic_prefix_units={} phonetic_suffix_units={} phonetic_best_distance={} phonetic_best_window_start={} inference_ms={}",
         context.embedded_session_id,
@@ -3951,6 +3999,17 @@ fn spawn_local_wake_confirmation(
     phrase: String,
     exploratory_local_only: bool,
 ) -> tauri::async_runtime::JoinHandle<Result<LocalWakeConfirmation, String>> {
+    spawn_attached_local_wake_confirmation(context, pcm, phrase, exploratory_local_only, None)
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_attached_local_wake_confirmation(
+    context: LocalWakeConfirmationDiagnosticContext,
+    pcm: Vec<u8>,
+    phrase: String,
+    exploratory_local_only: bool,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> tauri::async_runtime::JoinHandle<Result<LocalWakeConfirmation, String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
         // Exploratory (no KWS yet) keeps the provided snapshot as-is.
@@ -3972,6 +4031,7 @@ fn spawn_local_wake_confirmation(
             &primary,
             &phrase,
             "primary",
+            cancelled.as_deref(),
         )?;
         if !exploratory_local_only && !result.matched {
             let focus = kws_phrase_focus_pcm(&pcm);
@@ -3988,6 +4048,7 @@ fn spawn_local_wake_confirmation(
                     &focus,
                     &phrase,
                     "focus",
+                    cancelled.as_deref(),
                 )?;
                 if focused.matched {
                     result = focused;
@@ -4021,21 +4082,19 @@ async fn confirm_terminal_local_windows(
     let mut last = None;
     for (confirm_pcm, origin) in terminal_local_confirmation_windows(pcm) {
         let confirmation_bytes = confirm_pcm.len();
-        // 窗口边界让位（2026-09-23 569 实锤）：有活窗 stage2 正被 busy 拒绝
-        // 饿着时，死窗的下一格推理等它先过——本窗已在轮出路上，晚一格
-        // 只影响本来就慢的迟到激活，而活窗等的是用户眼前的胶囊。让位
-        // 只延迟不丢弃：超时（计数器异常）后照常发下一窗，seam 捕获能
-        // 力不受损。
+        // Between windows let the single helper finish live audio and ready
+        // owner recovery work. Once the handoff expires, the ordinary
+        // confirmation still observes its own bounded acquisition budget.
         let yield_started = Instant::now();
         let mut yielded_logged = false;
-        while WAKE_LIVE_STAGE2_STARVING.load(std::sync::atomic::Ordering::Relaxed) > 0
+        while WakeStage2Lane::TerminalRaw.preferred_confirmation_waiting()
             && yield_started.elapsed().as_millis()
                 < TERMINAL_CONFIRM_YIELD_TO_LIVE_MS as u128
         {
             if !yielded_logged {
                 yielded_logged = true;
                 log::info!(
-                    "[wake-phrase] terminal ladder yields to starving live stage2 embedded_session_id={} window_origin_pcm_ms={}",
+                    "[wake-phrase] terminal ladder yields to preferred stage2 confirmation embedded_session_id={} window_origin_pcm_ms={}",
                     embedded_session_id,
                     origin / 32
                 );
