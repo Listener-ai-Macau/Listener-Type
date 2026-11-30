@@ -30,7 +30,7 @@ with sync_playwright() as pw:
     page.evaluate("z=>{document.body.style.zoom=String(z);document.documentElement.style.setProperty('--ol-font-scale',String(z));}",zoom)
     action.focus();select_option(action, 'sendShortcut');select_option(action, 'pasteTemplate')
     details=d.locator('.ol-device-layout-action-details');expect(details.locator('textarea')).to_be_visible()
-    geometry=d.evaluate("""e=>{const r=e.querySelector('.ol-device-layout-action-details').getBoundingClientRect(),h=e.querySelector('.ol-device-layout-nav').getBoundingClientRect(),f=e.querySelector('.ol-device-layout-footer').getBoundingClientRect();return {top:r.top,bottom:r.bottom,visibleTop:h.bottom,visibleBottom:f.top,actionKeepsFocus:document.activeElement===e.querySelector('select[aria-label=\"Action\"]')};}""")
+    geometry=d.evaluate("""e=>{const r=e.querySelector('.ol-device-layout-action-details').getBoundingClientRect(),h=e.querySelector('.ol-device-layout-nav').getBoundingClientRect(),f=e.querySelector('.ol-device-layout-footer').getBoundingClientRect();return {top:r.top,bottom:r.bottom,visibleTop:h.bottom,visibleBottom:f.top,actionKeepsFocus:document.activeElement===e.querySelector('button[role=combobox][aria-label=\"Action\"]')};}""")
     assert geometry['top']>=geometry['visibleTop']-1 and geometry['bottom']<=geometry['visibleBottom']+1,geometry
     assert geometry['actionKeepsFocus'],geometry
     visibility.append({'viewport':[width,height],'zoom':zoom,**geometry})
