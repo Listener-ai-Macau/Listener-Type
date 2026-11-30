@@ -2095,6 +2095,15 @@ fn pause_early_anchored_continuation(
     delivered_display: &str,
     delivered_key: &str,
 ) -> Option<String> {
+    pause_early_anchored_tail(text, delivered_display, delivered_key, false)
+}
+
+fn pause_early_anchored_tail(
+    text: &str,
+    delivered_display: &str,
+    delivered_key: &str,
+    require_unique_anchor: bool,
+) -> Option<String> {
     let delivered: Vec<char> = delivered_key.chars().collect();
     if delivered.len() < 8 {
         return None;
@@ -2143,7 +2152,7 @@ fn pause_early_anchored_continuation(
             return None;
         }
     }
-    if shared_prefix < 2 && anchor_occurrences != 1 {
+    if (require_unique_anchor || shared_prefix < 2) && anchor_occurrences != 1 {
         return None;
     }
     let after = matched_boundary?;
@@ -2156,8 +2165,24 @@ fn pause_early_anchored_continuation(
             .next()
             .expect("content offset points at a character")
             .len_utf8();
-    let tail = pause_early_boundary_tail(&text[boundary..], delivered_display).to_string();
-    (!embedded_audio_partial_preview_stability_key(&tail).is_empty()).then_some(tail)
+    let suffix = &text[boundary..];
+    if require_unique_anchor
+        && (offsets[after - 1] == offsets[after]
+            || (text[..boundary].ends_with(|ch: char| ch.is_ascii_alphanumeric())
+                && suffix.starts_with(|ch: char| ch.is_ascii_alphanumeric())))
+    {
+        return None;
+    }
+    let tail = pause_early_boundary_tail(suffix, delivered_display);
+    if embedded_audio_partial_preview_stability_key(tail).is_empty() {
+        return None;
+    }
+    if require_unique_anchor && tail.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+        && delivered_display.ends_with(|ch: char| ch.is_ascii() && !ch.is_whitespace())
+    {
+        return Some(format!(" {tail}"));
+    }
+    Some(tail.to_string())
 }
 
 /// The stop result may revise an already committed clause. Count content

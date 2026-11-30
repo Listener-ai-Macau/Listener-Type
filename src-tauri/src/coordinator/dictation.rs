@@ -289,12 +289,14 @@ fn should_attempt_owned_final_replacement(
     early_paste: bool,
     raw_mode: bool,
     unresolved_early_body: bool,
+    tail_can_be_appended: bool,
     already_covered: bool,
     competing_stream: bool,
     final_text: &str,
 ) -> bool {
     clean_final && early_paste && raw_mode && unresolved_early_body
-        && !already_covered && !competing_stream && !final_text.trim().is_empty()
+        && !tail_can_be_appended && !already_covered
+        && !competing_stream && !final_text.trim().is_empty()
 }
 
 fn final_delivery_may_be_incomplete(source_coverage: &str) -> bool {
@@ -4399,9 +4401,23 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
         Some(crate::transcript_boundary::FinalSourceDelivery::Append { suffix }) => Some(suffix.clone()),
         _ => None,
     };
+    let local_preview_revised = local_microphone_dictation && provisional_local_paste
+        && mode == PolishMode::Raw && !raw_uses_llm && !translation_active
+        && crate::transcript_boundary::content_key(&polished)
+            == crate::transcript_boundary::content_key(&raw.text)
+        && pause_early_delivered.as_ref().is_some_and(|(display, _)|
+            !display.is_empty()
+                && pause_early_final_remainder(&raw.text, display, &pause_early_source_key).is_none());
+    // Prefer a known append over rewriting the earlier paste. A final with a
+    // repeated or displaced seam still needs a witnessed replacement, as does
+    // a native plan that proves words are missing inside the already pasted body.
+    let aligned_local_tail = if local_preview_revised && final_source_delivery.is_none() {
+        pause_early_delivered.as_ref().and_then(|(display, _)|
+            pause_early_anchored_tail(&raw.text, display, &pause_early_source_key, true))
+    } else { None };
     let (insert_text, skip_dispatch) = if native_source_covered {
         (String::new(), true)
-    } else if let Some(tail) = native_tail.as_ref() {
+    } else if let Some(tail) = native_tail.as_ref().or(aligned_local_tail.as_ref()) {
         (tail.clone(), false)
     } else { match pause_early_outcome.as_ref() {
         Some((_, Some(remainder), _)) if remainder.is_empty() => (String::new(), true),
@@ -4417,15 +4433,8 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     // be identified, do not silently leave only the early prefix on screen.
     // The existing clipboard worker may replace it with the final body only
     // after proving that this session still owns that exact editor range.
-    // A local phrase shown during continuous speech did not consume PCM.
-    // If the authoritative replay revises it, use the same owned-range
-    // terminal transaction, never a second paste at the current cursor.
-    let local_preview_revised = local_microphone_dictation && provisional_local_paste
-        && crate::transcript_boundary::content_key(&polished)
-            == crate::transcript_boundary::content_key(&raw.text)
-        && pause_early_outcome.as_ref().is_some_and(|(display, _, _)|
-            !display.is_empty()
-                && pause_early_final_remainder(&raw.text, display, &pause_early_source_key).is_none());
+    // A provisional local paste did not consume PCM. A full replay without
+    // an append boundary may still be eligible for that exact range transaction.
     let unresolved_owned_replacement = cfg!(target_os = "windows")
         && (!guarded_local_paste || local_preview_revised)
         && source_supplement.is_none()
@@ -4436,6 +4445,7 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
             local_preview_revised || (skip_dispatch && pause_early_outcome.as_ref().is_some_and(
                 |(display, remainder, recovery)|
                     !display.is_empty() && remainder.is_none() && recovery.is_none())),
+            native_tail.is_some() || aligned_local_tail.is_some(),
             native_source_covered,
             already_streamed || streaming_composition_active(inner, current_session_id)
                 || streaming_composition_contaminated(inner, current_session_id),
@@ -4681,7 +4691,12 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
         }
         }).await
     } else {
-        if pause_early_outcome.is_some() {
+        if aligned_local_tail.is_some() {
+            log::info!(
+                "[coord] final independently aligned local tail session_id={current_session_id} chars={}",
+                insert_text.chars().count()
+            );
+        } else if pause_early_outcome.is_some() {
             if pause_early_outcome
                 .as_ref()
                 .is_some_and(|(_, remainder, recovery)| remainder.is_none() && recovery.is_some())
@@ -4847,6 +4862,8 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
         _ if final_supplement.is_some() => "source_supplement_unconfirmed",
         _ if native_tail.is_some() && final_payload_submitted => "native_source_tail_submitted",
         _ if native_tail.is_some() => "native_source_tail_not_submitted",
+        _ if aligned_local_tail.is_some() && final_payload_submitted => "tail_submitted",
+        _ if aligned_local_tail.is_some() => "tail_not_submitted",
         None if delivery_submission.status == InsertStatus::DeferredNoTarget => "clipboard_only",
         _ if terminal_suffix_skipped => "terminal_suffix_not_appended",
         Some((_, Some(remainder), _)) if remainder.is_empty() => "covered",

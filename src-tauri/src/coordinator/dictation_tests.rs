@@ -20650,7 +20650,8 @@ fn unresolved_early_paste_can_reconcile_only_a_clean_owned_raw_final() {
     assert!(pause_early_tail_beyond_delivered_anchor(final_text, &key).is_none());
     assert!(pause_early_aligned_growth_tail(final_text, &key).is_none());
     assert!(pause_early_mismatch_recovery_tail(final_text, &key).is_none());
-    assert!(should_attempt_owned_final_replacement(true, true, true, true, false, false, final_text));
+    assert!(should_attempt_owned_final_replacement(true, true, true, true, false, false, false, final_text));
+    assert!(!should_attempt_owned_final_replacement(true, true, true, true, true, false, false, final_text));
     for (clean, paste, raw, unresolved, covered, streamed, final_body) in [
         (false, true, true, true, false, false, final_text),
         (true, false, true, true, false, false, final_text),
@@ -20660,7 +20661,7 @@ fn unresolved_early_paste_can_reconcile_only_a_clean_owned_raw_final() {
         (true, true, true, true, false, true, final_text),
         (true, true, true, true, false, false, "   "),
     ] {
-        assert!(!should_attempt_owned_final_replacement(clean, paste, raw, unresolved, covered, streamed, final_body));
+        assert!(!should_attempt_owned_final_replacement(clean, paste, raw, unresolved, false, covered, streamed, final_body));
     }
 }
 
@@ -22663,4 +22664,36 @@ async fn ended_ensure_predecessor_still_honors_cancel_before_successor_confirmat
             }
         }
     }
+}
+
+
+#[test]
+fn revised_local_preview_can_append_at_a_unique_final_seam() {
+    use super::{embedded_audio_partial_preview_stability_key as key, pause_early_anchored_tail,
+        pause_early_final_remainder, should_attempt_owned_final_replacement};
+
+    let delivered = "今天我们先讨论项目进度和时间安排。";
+    let final_text = "今天咱们先讨论项目进度和时间安排，最后确认交付日期。";
+    let delivered_key = key(delivered);
+    assert!(pause_early_final_remainder(final_text, delivered, &delivered_key).is_none());
+    let tail = pause_early_anchored_tail(final_text, delivered, &delivered_key, true);
+    assert_eq!(tail.as_deref(), Some("最后确认交付日期。"));
+    assert!(!should_attempt_owned_final_replacement(true, true, true, true,
+        tail.is_some(), false, false, final_text));
+
+    let repeated = "今天咱们先讨论项目进度和时间安排，再重复项目进度和时间安排，最后确认交付日期。";
+    let tail = pause_early_anchored_tail(repeated, delivered, &delivered_key, true);
+    assert!(tail.is_none());
+    assert!(should_attempt_owned_final_replacement(true, true, true, true,
+        tail.is_some(), false, false, repeated));
+    assert!(pause_early_anchored_tail("今天咱们先讨论项目进度和时间安排。", delivered,
+        &delivered_key, true).is_none());
+
+    let english = "We should review the existing controller";
+    assert_eq!(pause_early_anchored_tail(
+        "We could review the existing controller before signing off.", english, &key(english), true,
+    ).as_deref(), Some(" before signing off."));
+    assert!(pause_early_anchored_tail(
+        "We could review the existing controllers before signing off.", english, &key(english), true,
+    ).is_none());
 }
