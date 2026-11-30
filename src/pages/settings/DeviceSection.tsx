@@ -745,7 +745,7 @@ function DeviceFirmwareSettingsCard({ onSelectedChange, onRead, connectionIssue,
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, padding: '14px 0', borderTop: '1px solid var(--ol-line)' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', alignItems: 'start', gap: 10, padding: '14px 0', borderTop: '1px solid var(--ol-line)' }}>
         <label style={{ display: 'grid', gap: 6, fontSize: 12 }}>
           {t('settings.device.connectionMethod', '连接方式')}
           <SelectLite value={transport} disabled={status === 'saving' || listing}

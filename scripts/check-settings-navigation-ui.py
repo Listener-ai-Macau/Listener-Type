@@ -105,6 +105,8 @@ with sync_playwright() as playwright:
         hint = transport.locator("..").locator("[data-device-connection-issue]")
         expect(hint).to_contain_text("USB 有线暂时无法读取设备设置")
         expect(hint).to_contain_text("COM16")
+        selected_device = page.get_by_role("combobox", name="设置设备", exact=True)
+        assert abs(transport.bounding_box()["y"] - selected_device.bounding_box()["y"]) < 1
         expect(transport).to_have_text("USB 有线")
         expect(transport).to_have_attribute("aria-expanded", "false")
         transport.click()
