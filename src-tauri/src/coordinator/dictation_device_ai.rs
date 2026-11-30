@@ -348,7 +348,11 @@ struct DeviceAiProcessingTicket { session_id: SessionId, revision: u64 }
 
 fn claim_device_ai_processing_ticket(inner: &Arc<Inner>, session_id: SessionId) -> Option<DeviceAiProcessingTicket> {
     let state = inner.state.lock();
-    if state.session_id != session_id { return None; }
+    // A connected device may be listening in the background while Ctrl uses
+    // the computer microphone. Only the current device-mic session owns LEDs.
+    if state.session_id != session_id || state.computer_microphone {
+        return None;
+    }
     let revision = inner.device_processing_hint_revision.fetch_add(1, Ordering::SeqCst) + 1;
     Some(DeviceAiProcessingTicket { session_id, revision })
 }

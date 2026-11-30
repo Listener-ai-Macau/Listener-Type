@@ -267,6 +267,37 @@ fn device_processing_hint_rejects_retired_producers_and_reordered_workers() {
 }
 
 #[test]
+fn device_processing_hint_follows_the_capture_source_when_listener_is_connected() {
+    let coordinator = Coordinator::new();
+    let inner = &coordinator.inner;
+    let device_listener = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    super::register_embedded_ble_cancel_flag(inner, &device_listener);
+    assert!(super::embedded_ble_host_recording_control_context_active(inner));
+
+    let computer_session = {
+        let mut state = inner.state.lock();
+        let session_id = super::begin_session_state(&mut state, None, None).unwrap();
+        state.computer_microphone = true;
+        state.phase = super::SessionPhase::Processing;
+        session_id
+    };
+    assert!(super::claim_device_ai_processing_ticket(inner, computer_session).is_none());
+    let device_session = {
+        let mut state = inner.state.lock();
+        state.phase = super::SessionPhase::Idle;
+        assert!(state.computer_microphone);
+        drop(state);
+        assert!(super::claim_device_ai_processing_ticket(inner, computer_session).is_none());
+        super::begin_session_state(&mut inner.state.lock(), None, None).unwrap()
+    };
+
+    assert!(super::claim_device_ai_processing_ticket(inner, computer_session).is_none());
+    let ticket = super::claim_device_ai_processing_ticket(inner, device_session).unwrap();
+    assert_eq!(super::dispatch_device_ai_processing_ticket(inner, ticket, || Ok(())),
+        Some(Ok(())));
+}
+
+#[test]
 fn device_processing_hint_timeout_cannot_replace_a_newer_completion() {
     let coordinator = Coordinator::new();
     let inner = &coordinator.inner;
