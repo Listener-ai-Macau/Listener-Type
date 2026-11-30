@@ -374,11 +374,8 @@ struct Inner {
     /// 最近一次用于录音胶囊的嵌入式 BLE PCM 电平。ASR partial preview 到达时沿用它，
     /// 避免文字刷新把音量动画刷成 0。
     embedded_audio_last_capsule_level: Mutex<f32>,
-    /// 嵌入式 BLE 收到停止包后锁存胶囊的停止反馈。SessionPhase 仍保持 Listening，
-    /// 让 end_session 接管最终处理，同时避免尾包 / partial preview 把 UI 刷回 Recording。
-    embedded_audio_stop_feedback_latched: AtomicBool,
-    /// When stop→Transcribing feedback latches, record session + Instant so the
-    /// completion path can log stop_to_done_ms for UX latency observability.
+    /// The session that entered stop feedback, with its start time for
+    /// completion diagnostics. It may stay Listening while firmware drains.
     dictation_stop_feedback_at: Mutex<Option<(SessionId, Instant)>>,
     /// Listener BLE 输入源的后台订阅代次。设置变化时递增，旧监听循环会自然退出。
     embedded_ble_listener_generation: AtomicU64,
@@ -1171,7 +1168,6 @@ impl Coordinator {
                     embedded_audio_provider_progress_guard: Mutex::new(None),
                     embedded_audio_terminal_wake_continuation: Mutex::new(None),
                     embedded_audio_last_capsule_level: Mutex::new(0.0),
-                    embedded_audio_stop_feedback_latched: AtomicBool::new(false),
                     dictation_stop_feedback_at: Mutex::new(None),
                     embedded_ble_listener_generation: AtomicU64::new(0),
                     embedded_ble_listener_worker: Mutex::new(None),
@@ -1274,7 +1270,6 @@ impl Coordinator {
                 embedded_audio_provider_progress_guard: Mutex::new(None),
                 embedded_audio_terminal_wake_continuation: Mutex::new(None),
                 embedded_audio_last_capsule_level: Mutex::new(0.0),
-                embedded_audio_stop_feedback_latched: AtomicBool::new(false),
                 dictation_stop_feedback_at: Mutex::new(None),
                 embedded_ble_listener_generation: AtomicU64::new(0),
                 embedded_ble_listener_worker: Mutex::new(None),

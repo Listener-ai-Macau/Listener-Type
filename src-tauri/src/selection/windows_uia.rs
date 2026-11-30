@@ -210,6 +210,7 @@ fn focused_input_state(control: UIA_CONTROLTYPE_ID, keyboard_focusable: Option<b
 enum PasteRangeReader {
     Automation(IUIAutomationTextPattern),
     Win32Edit(Win32Edit),
+    FocusOnly,
 }
 
 #[derive(Clone, Copy)]
@@ -444,9 +445,15 @@ impl WindowsSelectionReader {
             Err(err) if require_editable && bounded && allow_document_receipt
                 && *state == FocusedInputState::Editable =>
             {
-                let edit = Win32Edit::from_element(&focused, target_hwnd)
-                    .ok_or_else(|| format!("focused editor has no safe selection readback: {err}"))?;
-                PasteRangeReader::Win32Edit(edit)
+                if let Some(edit) = Win32Edit::from_element(&focused, target_hwnd) {
+                    PasteRangeReader::Win32Edit(edit)
+                } else if unsafe { focused.CurrentIsPassword() }.ok().is_some_and(|value| !value.as_bool()) {
+                    // The native editable control can still be revalidated for
+                    // ordinary paste. It cannot supply text or a mutable range.
+                    PasteRangeReader::FocusOnly
+                } else {
+                    return Err(format!("focused editor has no safe selection readback: {err}"));
+                }
             }
             Err(err) => return Err(format!("focused editor has no safe selection readback: {err}")),
         };
@@ -464,13 +471,14 @@ impl WindowsSelectionReader {
         match &self.range_reader {
             PasteRangeReader::Automation(pattern) => Ok(pattern),
             PasteRangeReader::Win32Edit(_) => Err("standard Edit uses native selection".into()),
+            PasteRangeReader::FocusOnly => Err("focused editor does not expose a text range".into()),
         }
     }
 
     fn win32_edit(&self) -> Option<Win32Edit> {
         match self.range_reader {
             PasteRangeReader::Win32Edit(edit) => Some(edit),
-            PasteRangeReader::Automation(_) => None,
+            PasteRangeReader::Automation(_) | PasteRangeReader::FocusOnly => None,
         }
     }
 

@@ -979,7 +979,7 @@ impl EmbeddedAudioDictationSession {
             return Err("嵌入式音频 PCM chunk 长度不是 16-bit 对齐".to_string());
         }
 
-        if embedded_audio_stop_feedback_latched(inner) {
+        if embedded_audio_stop_feedback_latched(inner, self.session_id) {
             if !embedded_audio_streaming_session_accepts_pcm(inner, self.session_id) {
                 log::debug!(
                     "[coord] embedded audio streaming PCM ignored for inactive dictation session ({})",

@@ -617,8 +617,13 @@ impl PasteReceipt {
         self.complete(observed_at, PasteReceiptOutcome::TimedOut);
         #[cfg(target_os = "windows")]
         { self.append_caret = None; }
-        self.reader = None;
+        // End text observations while preserving the native focus identity
+        // for the next ordinary fragment of this same recording.
+        if self.dispatch_session.is_none() {
+            self.reader = None;
+        }
         self.before = None;
+        self.value_before = None;
         true
     }
 
@@ -781,13 +786,11 @@ impl PasteReceipt {
                     self.observation.proof = None;
                 }
                 #[cfg(target_os = "windows")]
-                let caret_receipt = if !self.strict_session_edit
-                    && self.session_body.as_ref().is_some_and(|(_, body)| {
-                        !self.observation.consumed || !session_document_proves_range(
-                            self.expected_session_document.as_deref(), body, &self.payload,
-                            self.observation.proof, &after, false,
-                        )
-                    })
+                let caret_receipt = if !self.strict_session_edit && self.append_caret.is_some()
+                    && (!self.observation.consumed || self.session_body.as_ref().is_some_and(|(_, body)| {
+                        !session_document_proves_range(self.expected_session_document.as_deref(),
+                            body, &self.payload, self.observation.proof, &after, false)
+                    }))
                 {
                     self.append_caret.as_ref().and_then(|caret| {
                         self.reader.as_ref()?.confirm_caret_append(caret, &self.payload)
@@ -1088,10 +1091,35 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     (None, _) => Some("missing_session"),
                 };
                 let chain = chain_rejection.is_none();
+                #[cfg(target_os = "windows")]
+                let readback_limited = guarded_append && before.as_ref().is_some_and(|(document, _)| {
+                    !crate::selection::PasteReader::local_append_fits_readback(document, &text)
+                });
+                #[cfg(target_os = "windows")]
+                let append_without_range = guarded_append && !revisable && expected.is_none()
+                    && scope.as_ref().is_some_and(|scope| {
+                        if scope.replace || (chain && before.is_some() && !readback_limited) {
+                            return false;
+                        }
+                        let same_dispatch_target = scope.previous_body.is_empty() || paste_receipt.as_ref().is_some_and(|prior| {
+                            prior.dispatched && prior.dispatch_session == Some(scope.session_id)
+                                && prior.reader.as_ref().zip(reader.as_ref()).is_some_and(|(old, current)|
+                                    old.same_target_observation(current).ok() == Some(true))
+                        });
+                        ordinary_append_allows_missing_receipt(
+                            chain_rejection, same_dispatch_target,
+                            before.as_ref().map(|(_, selected)| selected.is_empty()),
+                        ) && focus == crate::selection::FocusedInputState::Editable
+                            && reader.as_ref().is_some_and(|reader| reader.is_current())
+                    });
+                #[cfg(not(target_os = "windows"))]
+                let append_without_range = false;
                 if guarded_append {
                     use crate::selection::FocusedInputState::Editable;
                     let reason = if focus != Editable {
                         Some("focus_not_editable")
+                    } else if append_without_range {
+                        None
                     } else if chain_rejection.is_some() {
                         chain_rejection
                     } else if !before.as_ref().is_some_and(|(_, selected)| selected.is_empty()) {
@@ -1111,9 +1139,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     }
                 }
                 #[cfg(target_os = "windows")]
-                if guarded_append && before.as_ref().is_some_and(|(document, _)| {
-                    !crate::selection::PasteReader::local_append_fits_readback(document, &text)
-                }) {
+                if readback_limited && !append_without_range {
                     // Keep the session's previous receipt and audio boundary;
                     // finalization still has the complete undelivered audio.
                     log::info!("[insertion] local phrase deferred: resulting document exceeds readback limit");
@@ -1207,7 +1233,7 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                         continue;
                     }
                 }
-                let session_body = scope.as_ref().filter(|_| chain).map(|s| (s.session_id,
+                let session_body = scope.as_ref().filter(|_| chain && !append_without_range).map(|s| (s.session_id,
                     if s.replace { text.clone() } else { format!("{}{text}", s.previous_body) }));
                 let strict_session_edit = exact_range || scope.as_ref().is_some_and(|s| s.replace);
                 let expected_session_document = session_body.as_ref().and_then(|_| {
@@ -1230,6 +1256,10 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                 }
                 if !local_append {
                     finish(&mut pending, RetentionResult::Superseded);
+                }
+                if append_without_range {
+                    log::info!("[insertion] ordinary append using focused editor without an owned range session_id={:?} prior_reason={chain_rejection:?}",
+                        scope.as_ref().map(|scope| scope.session_id));
                 }
                 log::info!("[insertion] paste readback captured available={} capture_ms={} payload_chars={}",
                     before.is_some(), capture_started.elapsed().as_millis(), payload.chars().count());
@@ -1352,8 +1382,10 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                     super::insert_explicit_target_now(payload, shortcut, || guard.dispatch_current()
                         && reader.as_ref().and_then(|reader| reader.current_observation().ok()) == Some(true))
                 } else if let Some(guard) = revisable_guard.as_ref() {
-                    let current = || (guard.current)()
-                        && reader.as_ref().and_then(|reader| reader.current_observation().ok()) == Some(true);
+                    let current = || (guard.current)() && reader.as_ref().is_some_and(|reader| {
+                        reader.is_current()
+                            && (!append_without_range || reader.before().ok().is_none_or(|(_, selected)| selected.is_empty()))
+                    });
                     #[cfg(target_os = "windows")]
                     { super::dispatch_staged_target_now(shortcut, || current()
                         && staged_local_revision.is_some()
@@ -1366,10 +1398,14 @@ fn run_with_capture_and_dispatch(receiver: Receiver<Command>, initial_receipt: O
                         super::insert_with_clipboard_restore_guarded_now(payload, restore, shortcut, || {
                             reader.as_ref().is_some_and(|reader| {
                                 reader.current_observation().ok() == Some(true)
-                                    && match append_caret.as_ref() {
-                                        Some(caret) => reader.append_caret_matches(caret),
-                                        None => reader.before().ok().as_ref() == before.as_ref()
-                                            && reader.caret_at_end().ok() == Some(true),
+                                    && if append_without_range {
+                                        reader.before().ok().is_none_or(|(_, selected)| selected.is_empty())
+                                    } else {
+                                        match append_caret.as_ref() {
+                                            Some(caret) => reader.append_caret_matches(caret),
+                                            None => reader.before().ok().as_ref() == before.as_ref()
+                                                && reader.caret_at_end().ok() == Some(true),
+                                        }
                                     }
                             })
                         })
@@ -1699,6 +1735,18 @@ fn session_range_rejection(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn ordinary_append_allows_missing_receipt(
+    rejection: Option<&str>,
+    same_dispatch_target: bool,
+    selection_empty: Option<bool>,
+) -> bool {
+    same_dispatch_target && selection_empty != Some(false)
+        && matches!(rejection,
+            None | Some("prior_paste_unconfirmed" | "receipt_range_unavailable"
+                | "editor_readback_unavailable" | "caret_unavailable"))
+}
+
 #[cfg(test)]
 fn session_range_owned(owned: Option<(uuid::Uuid, &str)>, consumed: bool,
     observed_document: Option<&str>, session: uuid::Uuid, expected: &str,
@@ -1965,7 +2013,7 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn guarded_final_tail_does_not_dispatch_without_an_owned_editor_range() {
+    fn guarded_final_tail_does_not_dispatch_without_an_identified_editor() {
         let session = uuid::Uuid::new_v4();
         let (commands, receiver) = mpsc::channel();
         let worker = std::thread::spawn(move || run_with_capture_and_dispatch(
@@ -1987,6 +2035,22 @@ mod tests {
         }
         drop(commands);
         worker.join().unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn ordinary_append_can_continue_when_only_write_confirmation_is_unavailable() {
+        for missing in [None, Some("prior_paste_unconfirmed"), Some("receipt_range_unavailable"),
+            Some("editor_readback_unavailable"), Some("caret_unavailable")] {
+            assert!(ordinary_append_allows_missing_receipt(missing, true, None));
+            assert!(ordinary_append_allows_missing_receipt(missing, true, Some(true)));
+            assert!(!ordinary_append_allows_missing_receipt(missing, true, Some(false)));
+            assert!(!ordinary_append_allows_missing_receipt(missing, false, Some(true)));
+        }
+        for changed in ["editor_changed", "document_changed", "caret_moved",
+            "previous_body_no_longer_at_end", "selection_active", "clipboard_changed", "missing_receipt"] {
+            assert!(!ordinary_append_allows_missing_receipt(Some(changed), true, Some(true)));
+        }
     }
 
     #[test]

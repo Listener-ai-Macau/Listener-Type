@@ -903,7 +903,7 @@ impl EmbeddedStreamingDictation {
                         | crate::embedded_audio::SessionStopOrigin::VoiceActivationMaxDuration
                 );
                 if let Some(logical_owner) = self.session.as_ref().map(|session| session.session_id) {
-                    if awaiting_successor && automatic_stop && !embedded_audio_stop_feedback_latched(inner) {
+                    if awaiting_successor && automatic_stop && !embedded_audio_stop_feedback_latched(inner, logical_owner) {
                         if let Some(ensure) = self.accepted_wake_capture_ensure.as_mut() {
                             ensure.replacement_wait_started_at = Some(now);
                             log::info!(

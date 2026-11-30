@@ -524,7 +524,7 @@ fn reduce_embedded_audio_authoritative_preview(
                 crate::observability::record_embedded_audio_preview_published(
                     session_id,
                     source,
-                    embedded_audio_stop_feedback_latched(inner),
+                    embedded_audio_stop_feedback_latched(inner, session_id),
                 );
             }
             reduction.authoritative_changed
@@ -1647,7 +1647,7 @@ fn emit_embedded_audio_partial_preview_if_active(
         inner,
         DictationEvent::AsrPartial {
             session_id,
-            after_stop: embedded_audio_stop_feedback_latched(inner),
+            after_stop: embedded_audio_stop_feedback_latched(inner, session_id),
         },
         current_embedded_audio_capsule_level(inner),
         Some(preview),
@@ -1662,7 +1662,7 @@ fn emit_embedded_audio_pcm_capsule_if_active(
     level: f32,
 ) -> bool {
     let after_stop = match capsule_state {
-        CapsuleState::Recording => false,
+        CapsuleState::Recording => embedded_audio_stop_feedback_latched(inner, session_id),
         CapsuleState::Transcribing => true,
         _ => return false,
     };

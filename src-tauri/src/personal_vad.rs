@@ -358,7 +358,12 @@ impl PresenceEndpoint {
             self.latest.and_then(|frame| frame.last_positive_end_ms).unwrap_or_default(),
         );
         silence.analyzed_end_ms <= captured_ms
-            && self.pending_delivery.is_none()
+            // A pending editor readback may refine the visible-text clock.
+            // After a full quiet window from dispatch, silence can end the
+            // recording independently of an editor that never responds.
+            && self.pending_delivery.as_ref().is_none_or(|pending| {
+                now.saturating_duration_since(pending.submitted_at) >= Duration::from_millis(timeout_ms)
+            })
             && captured_ms.saturating_sub(silence.analyzed_end_ms) <= 250
             && silence.observed_at <= now
             && now.saturating_duration_since(silence.observed_at) <= Duration::from_millis(500)
@@ -393,6 +398,29 @@ impl PersonalVadStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_silence_stop_does_not_wait_past_a_quiet_window_for_editor_confirmation() {
+        let submitted = Instant::now();
+        let mut endpoint = PresenceEndpoint::default();
+        endpoint.note_submission(submitted, Some(4_000), true);
+        let quiet_at = |elapsed_ms| ConfirmedSilenceObservation {
+            silence_since_ms: 4_000,
+            analyzed_end_ms: 4_000 + elapsed_ms,
+            observed_at: submitted + Duration::from_millis(elapsed_ms),
+        };
+        let before = quiet_at(2_999);
+        assert!(!endpoint.due_on_confirmed_silence(before, 6_999, before.observed_at, 3_000));
+        let at = quiet_at(3_000);
+        assert!(endpoint.due_on_confirmed_silence(at, 7_000, at.observed_at, 3_000));
+        assert!(endpoint.pending_delivery.is_some(), "endpoint eligibility is not a paste receipt");
+
+        endpoint.confirm_delivery(before.observed_at, Some(4_000));
+        assert!(!endpoint.due_on_confirmed_silence(at, 7_000, at.observed_at, 3_000));
+        let after_confirmed_window = quiet_at(5_999);
+        assert!(endpoint.due_on_confirmed_silence(after_confirmed_window, 9_999,
+            after_confirmed_window.observed_at, 3_000));
+    }
 
     #[test]
     fn failed_editor_reservation_keeps_prior_confirmed_clock_and_newer_range_ownership() {

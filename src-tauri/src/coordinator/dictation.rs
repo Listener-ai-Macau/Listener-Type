@@ -349,7 +349,7 @@ include!("dictation_asr_selection.rs");
 fn note_embedded_asr_speech_activity(inner: &Arc<Inner>, session_id: SessionId) {
     if !device_ai_processing_io_allowed()
         || !embedded_ble_host_recording_control_context_active(inner)
-        || embedded_audio_stop_feedback_latched(inner)
+        || embedded_audio_stop_feedback_latched(inner, session_id)
     {
         return;
     }
@@ -408,7 +408,7 @@ fn note_embedded_asr_speech_activity(inner: &Arc<Inner>, session_id: SessionId) 
         };
         let still_active = session_still_active
             && embedded_ble_host_recording_control_context_active(&inner)
-            && !embedded_audio_stop_feedback_latched(&inner);
+            && !embedded_audio_stop_feedback_latched(&inner, job.session_id);
         if !still_active {
             continue;
         }
@@ -1950,7 +1950,6 @@ async fn begin_embedded_audio_dictation_session_for_action(
     if !automatic_wake_session_active(inner, current_session_id) {
         clear_automatic_wake_text_guard(inner);
     }
-    clear_embedded_audio_stop_feedback(inner);
     let editor_delivery = crate::coordinator_state::editor_delivery_allowed(
         &inner.state.lock(), current_session_id);
     #[cfg(target_os = "windows")]

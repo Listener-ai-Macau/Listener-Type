@@ -287,28 +287,25 @@ fn remember_embedded_audio_capsule_level(inner: &Arc<Inner>, level: f32) -> f32 
     clamped
 }
 
-fn clear_embedded_audio_stop_feedback(inner: &Arc<Inner>) {
-    inner
-        .embedded_audio_stop_feedback_latched
-        .store(false, Ordering::SeqCst);
-    *inner.dictation_stop_feedback_at.lock() = None;
-}
-
 fn latch_embedded_audio_stop_feedback(inner: &Arc<Inner>, session_id: SessionId) {
-    inner
-        .embedded_audio_stop_feedback_latched
-        .store(true, Ordering::SeqCst);
-    *inner.dictation_stop_feedback_at.lock() = Some((session_id, Instant::now()));
+    {
+        let state = inner.state.lock();
+        if state.session_id != session_id || state.cancelled {
+            return;
+        }
+        *inner.dictation_stop_feedback_at.lock() = Some((session_id, Instant::now()));
+    }
     // Keep the wake-prefix/body gate in lockstep with the visible stop
     // boundary. Otherwise a late provider final can promote a wake-only
     // capsule and inject text after the user has already stopped.
     mark_automatic_wake_stop_requested(inner, session_id);
 }
 
-fn embedded_audio_stop_feedback_latched(inner: &Arc<Inner>) -> bool {
+fn embedded_audio_stop_feedback_latched(inner: &Arc<Inner>, session_id: SessionId) -> bool {
     inner
-        .embedded_audio_stop_feedback_latched
-        .load(Ordering::SeqCst)
+        .dictation_stop_feedback_at
+        .lock()
+        .is_some_and(|(owner, _)| owner == session_id)
 }
 
 fn take_stop_to_done_ms(inner: &Arc<Inner>, session_id: SessionId) -> Option<u64> {

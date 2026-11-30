@@ -3971,6 +3971,48 @@ fn embedded_audio_stop_feedback_is_ble_stop_boundary() {
 }
 
 #[test]
+fn recording_preview_and_pcm_follow_only_the_current_session_stop() {
+    use crate::types::CapsuleState;
+
+    let coordinator = Coordinator::new();
+    let inner = &coordinator.inner;
+    let previous = new_session_id();
+    let current = new_session_id();
+    {
+        let mut state = inner.state.lock();
+        state.session_id = previous;
+        state.phase = SessionPhase::Listening;
+    }
+    super::latch_embedded_audio_stop_feedback(inner, previous);
+    {
+        let mut state = inner.state.lock();
+        state.session_id = current;
+        state.computer_microphone = true;
+    }
+
+    super::super::support::CAPSULE_TEST_EMISSIONS.with(|events| events.borrow_mut().clear());
+    let preview = "这段预览已经超过两行仍然保持录音状态".repeat(4);
+    assert!(super::emit_embedded_audio_partial_preview_if_active(inner, current, preview.clone()));
+    assert!(super::emit_embedded_audio_pcm_capsule_if_active(inner, current, CapsuleState::Recording, 0.25));
+    assert!(super::request_embedded_audio_stop_feedback(inner, "test_stop_current"));
+    // An old source may still be delivering its terminal event.
+    super::latch_embedded_audio_stop_feedback(inner, previous);
+    assert!(super::emit_embedded_audio_partial_preview_if_active(inner, current, preview));
+    assert!(super::emit_embedded_audio_pcm_capsule_if_active(inner, current, CapsuleState::Recording, 0.1));
+    assert!(super::take_stop_to_done_ms(inner, previous).is_none());
+    assert!(super::take_stop_to_done_ms(inner, current).is_some());
+
+    let events = super::super::support::CAPSULE_TEST_EMISSIONS.with(|events| events.borrow().clone());
+    assert_eq!(events, vec![
+        (Some(current), CapsuleState::Recording),
+        (Some(current), CapsuleState::Recording),
+        (Some(current), CapsuleState::Transcribing),
+        (Some(current), CapsuleState::Transcribing),
+        (Some(current), CapsuleState::Transcribing),
+    ]);
+}
+
+#[test]
 fn key_stop_feedback_latches_transcribing_without_processing_phase() {
     let coordinator = Coordinator::new();
     let session_id = new_session_id();
@@ -3988,7 +4030,7 @@ fn key_stop_feedback_latches_transcribing_without_processing_phase() {
         &coordinator.inner,
         "unit_test_stop_feedback"
     ));
-    assert!(embedded_audio_stop_feedback_latched(&coordinator.inner));
+    assert!(embedded_audio_stop_feedback_latched(&coordinator.inner, session_id));
     {
         let state = coordinator.inner.state.lock();
         assert_eq!(state.phase, SessionPhase::Listening);
@@ -4025,7 +4067,7 @@ async fn target_speaker_endpoint_host_stop_transaction_commits_lifecycle() {
     .await
     .expect("duplicate stop is rejected before BLE transport"));
     assert!(!cancel_flag.load(Ordering::SeqCst));
-    assert!(!embedded_audio_stop_feedback_latched(&coordinator.inner));
+    assert!(!embedded_audio_stop_feedback_latched(&coordinator.inner, session_id));
     {
         let state = coordinator.inner.state.lock();
         assert_eq!(state.phase, SessionPhase::Listening);
@@ -4115,7 +4157,7 @@ async fn target_speaker_endpoint_host_stop_transaction_routes_without_capture_fl
     .expect("test stop request does not touch BLE transport");
 
     assert!(handled);
-    assert!(!embedded_audio_stop_feedback_latched(&coordinator.inner));
+    assert!(!embedded_audio_stop_feedback_latched(&coordinator.inner, session_id));
     {
         let state = coordinator.inner.state.lock();
         assert_eq!(state.phase, SessionPhase::Listening);
