@@ -100,6 +100,20 @@ impl PasteReceiptHandle {
         self.ticket
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn note_final_dispatch(&self, session_id: uuid::Uuid) {
+        log::info!("[insertion] final editor dispatch session_id={session_id} ticket={}", self.ticket.id);
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn confirmed_final_edit(&mut self) -> bool {
+        // The worker continues observing the native edit even if closeout
+        // finished first. Query this dispatch only, without waiting or sending keys.
+        matches!(self.try_take(), PasteReceiptPoll::Ready(done) if done.ticket == self.ticket
+            && matches!(done.outcome, PasteReceiptOutcome::Confirmed(
+                PasteReceiptProof::ExactEdit | PasteReceiptProof::WholePayloadDocument | PasteReceiptProof::CaretEdit)))
+    }
+
     /// Non-blocking, one-shot receipt observation. A completed value remains
     /// queued in this handle even if a newer paste supersedes the worker's
     /// current lease before the coordinator polls it.
@@ -812,8 +826,8 @@ impl PasteReceipt {
                 .observation
                 .proof
                 .expect("consumed paste has a receipt proof");
-            log::info!("[insertion] paste receipt observed ticket={} elapsed_ms={} observations={} payload_chars={} proof={:?}",
-                self.ticket, observed_at.saturating_duration_since(self.dispatched_at).as_millis(), self.observation.attempts, self.payload.chars().count(), self.observation.proof);
+            log::info!("[insertion] paste receipt observed ticket={} elapsed_ms={} observations={} payload_chars={} proof={:?} session_id={:?}",
+                self.ticket, observed_at.saturating_duration_since(self.dispatched_at).as_millis(), self.observation.attempts, self.payload.chars().count(), self.observation.proof, self.dispatch_session);
             self.complete(observed_at, PasteReceiptOutcome::Confirmed(proof));
             if self.session_body.is_none() && self.dispatch_session.is_none() { self.reader = None; }
             self.before = None;
@@ -2633,6 +2647,40 @@ mod tests {
         assert!(!still_owns_transport(4, 5, Some(81), Some(82)));
     }
 
+
+    #[test]
+    fn final_closeout_reports_only_a_ready_exact_paste_receipt() {
+        let ticket = ClipboardTicket { id: 81, revision: Some(42) };
+        let observed_at = Instant::now();
+        for (outcome, confirmed) in [
+            (PasteReceiptOutcome::Confirmed(PasteReceiptProof::ExactEdit), true),
+            (PasteReceiptOutcome::Confirmed(PasteReceiptProof::WholePayloadDocument), true),
+            (PasteReceiptOutcome::Confirmed(PasteReceiptProof::CaretEdit), true),
+            (PasteReceiptOutcome::Confirmed(PasteReceiptProof::ValueReadback), false),
+            (PasteReceiptOutcome::Confirmed(PasteReceiptProof::OwnedSessionRange), false),
+            (PasteReceiptOutcome::TimedOut, false),
+            (PasteReceiptOutcome::Superseded, false),
+            (PasteReceiptOutcome::Unsupported, false),
+        ] {
+            let mut receipt = PasteReceiptHandle::completed(PasteReceiptCompletion {
+                ticket,
+                observed_at,
+                outcome,
+            });
+            assert_eq!(receipt.confirmed_final_edit(), confirmed, "outcome: {outcome:?}");
+            assert!(!receipt.confirmed_final_edit(), "do not reuse edit proof");
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        let mut receipt = PasteReceiptHandle { ticket, receiver: Some(receiver) };
+        assert!(!receipt.confirmed_final_edit(), "pending receipt must not wait");
+        sender.send(PasteReceiptCompletion {
+            ticket: ClipboardTicket { id: ticket.id + 1, revision: ticket.revision },
+            observed_at,
+            outcome: PasteReceiptOutcome::Confirmed(PasteReceiptProof::ExactEdit),
+        }).unwrap();
+        assert!(!receipt.confirmed_final_edit(), "an adjacent dispatch cannot acknowledge this edit");
+    }
     #[test]
     fn consumed_paste_receipt_survives_editor_submit_before_final_retention() {
         let mut receipt = PasteObservation::default();

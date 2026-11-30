@@ -417,7 +417,7 @@ impl WindowsSelectionReader {
             }
             *state = focused_input_state(control, None, None, None, read_only, enabled);
             if *state == FocusedInputState::NonEditable {
-                return Err("focused control is read-only or disabled".into());
+                return Err(format!("focused control is read-only or disabled value_read_only={value_read_only:?} read_only={read_only:?} enabled={enabled:?} role={}", control.0));
             }
             if document_receipt_allowed(allow_document_receipt, control, read_only,
                 enabled, document_pattern.is_some()) {

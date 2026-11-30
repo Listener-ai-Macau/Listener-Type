@@ -4506,6 +4506,8 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     #[cfg(target_os = "windows")]
     let post_key_delivery_target = Arc::new(Mutex::new(None::<usize>));
     #[cfg(target_os = "windows")]
+    let final_paste_receipt = Mutex::new(None);
+    #[cfg(target_os = "windows")]
     if streaming_finalized == Some(true) {
         *post_key_delivery_target.lock() =
             streaming_composition_target(inner, current_session_id);
@@ -4723,6 +4725,8 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
             |operation, request| {
                 #[cfg(target_os = "windows")]
                 let post_key_delivery_target = Arc::clone(&post_key_for_send);
+                #[cfg(target_os = "windows")]
+                let final_paste_receipt = &final_paste_receipt;
                 #[cfg(target_os = "macos")]
                 let post_key_delivery_app = Arc::clone(&post_key_app_for_send);
                 async move {
@@ -4773,6 +4777,12 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
                             .await;
                             if result.status == InsertStatus::Inserted {
                                 *post_key_delivery_target.lock() = delivery_window;
+                            }
+                            if result.route == DeliveryRoute::Paste {
+                                if let Some(receipt) = result.receipt {
+                                    receipt.note_final_dispatch(current_session_id);
+                                    *final_paste_receipt.lock() = Some(receipt);
+                                }
                             }
                             DeliveryExternalResult {
                                 status: result.status,
@@ -4850,7 +4860,6 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     let possible_incomplete_delivery = early_tsf_pending_at_final || streaming_contaminated
         || final_delivery_may_be_incomplete(source_coverage);
     let status = delivery_submission.status;
-    let original_target_confirmed = delivery_submission.target_confirmed;
     // 组字流式收尾:终局 commit/cancel 已做,这里只退驱动(幂等)。
     if streaming_finalized.is_some() {
         end_streaming_composition_session(inner, current_session_id, false);
@@ -4923,6 +4932,13 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     };
     let status = final_clipboard_insert_status(status, retain_plain_dictation, clipboard_result);
     delivery_submission.status = status;
+    #[cfg(target_os = "windows")]
+    if final_payload_submitted && delivery_submission.route == DeliveryRoute::Paste {
+        if let Some(mut receipt) = final_paste_receipt.into_inner() {
+            delivery_submission.target_confirmed |= receipt.confirmed_final_edit();
+        }
+    }
+    let target_confirmed_at_closeout = delivery_submission.target_confirmed;
 
     let mut post_dictation_key_result = "not_eligible";
     if let Some(binding) = should_send_post_dictation_key(
@@ -4995,7 +5011,7 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
         current_session_id,
         polished.chars().count(),
         status,
-        original_target_confirmed,
+        target_confirmed_at_closeout,
         focus_ready_for_paste,
         user_initiated_stop,
         clipboard_result,
