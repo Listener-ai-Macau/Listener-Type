@@ -22,6 +22,7 @@ with sync_playwright() as playwright:
             sessionStorage.setItem('ol.blePairingPromptDeferredThisSession', '1');
             window.listenerTestCalls = [];
             window.listenerSettingsReads = [];
+            window.listenerTestFailBle = false;
             window.listenerSettingsFixture = (cmd, args, mock) => {
                 window.listenerTestCalls.push(cmd);
                 if (cmd === 'get_credentials') return {
@@ -37,6 +38,9 @@ with sync_playwright() as playwright:
                 if (cmd === 'get_selected_device_settings') {
                     window.listenerSettingsReads.push(args.device.id);
                     if (args.device.transport === 'usb') throw new Error('usb_settings_port_unavailable:COM16');
+                    if (window.listenerTestFailBle) throw new Error('Access is denied.');
+                    const settings = mock();
+                    return { ...settings, snapshot: { ...settings.snapshot, source: 'firmware' } };
                 }
                 if (cmd === 'get_settings') return {
                     ...mock(),
@@ -98,10 +102,28 @@ with sync_playwright() as playwright:
         expect(transport).to_have_text("蓝牙无线")
         transport.click()
         page.get_by_role("option", name="USB 有线", exact=True).click()
-        expect(page.get_by_text("COM16 无法打开", exact=False)).to_be_visible()
+        hint = transport.locator("..").locator("[data-device-connection-issue]")
+        expect(hint).to_contain_text("USB 有线暂时无法读取设备设置")
+        expect(hint).to_contain_text("COM16")
         expect(transport).to_have_text("USB 有线")
+        expect(transport).to_have_attribute("aria-expanded", "false")
+        transport.click()
+        page.get_by_role("option", name="蓝牙无线", exact=True).click()
+        expect(hint).to_have_count(0)
+        expect(transport).to_have_text("蓝牙无线")
+        page.wait_for_function("window.listenerSettingsReads.at(-1) === 'ble:live'")
+
+        page.evaluate("window.listenerTestFailBle = true")
+        read = page.locator(".ol-device-settings-card").get_by_role("button", name="读取", exact=True)
+        read.click()
+        expect(hint).to_contain_text("蓝牙无线暂时无法读取设备设置")
+        expect(hint).not_to_contain_text("COM16")
+        expect(page.get_by_text(re.compile(r"Access is denied|拒绝访问", re.I))).to_have_count(0)
+        page.evaluate("window.listenerTestFailBle = false")
+        read.click()
+        expect(hint).to_have_count(0)
         assert not any(cmd.startswith("set_selected_device") for cmd in page.evaluate("window.listenerTestCalls"))
-        checks.append("Recording uses the shared selector. Device settings default to the live BLE route and explain an explicitly selected, busy USB port.")
+        checks.append("The selected transport reports its own read issue beside the selector and clears it after switching or retrying, with no device write.")
 
         nav.get_by_role("button", name="高级", exact=True).click()
         expect(page.get_by_role("heading", name="启动", exact=True)).to_be_visible()

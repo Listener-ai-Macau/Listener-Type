@@ -176,13 +176,43 @@ function isDeviceFallbackReservedPrimary(primary: string): boolean {
   return keyNumber >= 13 && keyNumber <= 24;
 }
 
+type ConnectionIssue = { deviceId: string; port?: string };
+type ReportConnectionIssue = (device: SettingsDevice, error?: unknown) => void;
+
 export function DeviceSection() {
   const { t } = useTranslation();
   const [selectedDevice, setSelectedDevice] = useState<SettingsDevice | null>(null);
   const [selectedValue, setSelectedValue] = useState<SelectedDeviceSettings | null>(null);
+  const [connectionIssue, setConnectionIssue] = useState<ConnectionIssue | null>(null);
+  const chooseDevice = (device: SettingsDevice | null) => {
+    setSelectedDevice(device);
+    setSelectedValue(null);
+    setConnectionIssue(null);
+  };
+  const reportConnectionIssue: ReportConnectionIssue = (device, error) => {
+    const port = device.transport === 'usb'
+      ? /^usb_settings_port_unavailable:(COM[0-9]+)$/i.exec(deviceSettingsErrorText(error))?.[1]
+      : undefined;
+    setConnectionIssue({ deviceId: device.id, port });
+  };
+  const acceptSettings = (value: SelectedDeviceSettings) => {
+    setSelectedValue(value);
+    setConnectionIssue(issue => issue?.deviceId === value.device.id ? null : issue);
+  };
   return <>
-    <DeviceFirmwareSettingsCard onSelectedChange={device => { setSelectedDevice(device); setSelectedValue(null); }} onRead={setSelectedValue} />
-    <SelectedDeviceKeysCard key={selectedDevice?.id ?? 'none'} device={selectedDevice} value={selectedValue} onRead={setSelectedValue} />
+    <DeviceFirmwareSettingsCard
+      onSelectedChange={chooseDevice}
+      onRead={acceptSettings}
+      connectionIssue={connectionIssue}
+      onConnectionIssue={reportConnectionIssue}
+    />
+    <SelectedDeviceKeysCard
+      key={selectedDevice?.id ?? 'none'}
+      device={selectedDevice}
+      value={selectedValue}
+      onRead={acceptSettings}
+      onConnectionIssue={reportConnectionIssue}
+    />
     <Collapsible title={t('settingsOrganization.deviceMaintenance')} desc={t('settingsOrganization.deviceMaintenanceDesc')} deferMount>
       <FirmwareOtaPanel supported={detectOS() === 'win'} />
     </Collapsible>
@@ -192,7 +222,12 @@ const emptyDeviceKeyProfile = defaultDeviceKeyProfile;
 function snapshotKnob(value: SelectedDeviceSettings | null): DeviceKnobRotationAction {
   switch(value?.snapshot.knobRotationAction) { case 'screen_brightness': case 'screenBrightness': return 'screenBrightness';case 'disabled':return 'disabled';default:return 'systemVolume'; }
 }
-function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|null;value:SelectedDeviceSettings|null;onRead:(value:SelectedDeviceSettings)=>void}) {
+function SelectedDeviceKeysCard({ device, value, onRead, onConnectionIssue }: {
+  device: SettingsDevice | null;
+  value: SelectedDeviceSettings | null;
+  onRead: (value: SelectedDeviceSettings) => void;
+  onConnectionIssue: ReportConnectionIssue;
+}) {
   const { t } = useTranslation();
   const [profile,setProfile]=useState<DeviceKeyProfile>(value?.keys?.profile ?? emptyDeviceKeyProfile());
   const [knobRotationAction,setKnob]=useState<DeviceKnobRotationAction>(snapshotKnob(value));
@@ -231,8 +266,18 @@ function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|nul
   const restoreDefaultDeviceKeyboardOutput=()=>{const keys=emptyDeviceKeyProfile().deviceCustomKeys;for(const id of ['key1','key2','key3','key4','knob'] as const)editKey('deviceCustomKeys',id,keys[id],true,true);};
   const read=async()=>{
     if(!device || busy)return;const current=++generation.current;setBusy(true);setMessage('');
-    try {const result=await getSelectedDeviceSettings(device);if(current!==generation.current)return;onRead(result);setMessage(result.keysError ?? (result.keys ? '' : t('settings.deviceKeys.firmwareRequired','这台设备的固件尚不支持独立保存按键，请先更新固件。')));}
-    catch(e){if(current===generation.current)setMessage(deviceSettingsError(e, t));}
+    try {
+      const result = await getSelectedDeviceSettings(device);
+      if (current !== generation.current) return;
+      onRead(result);
+      if (result.keysError && isConnectionAccessError(result.keysError)) {
+        onConnectionIssue(device, result.keysError);
+      } else {
+        setMessage(result.keysError ?? (result.keys ? '' : t('settings.deviceKeys.firmwareRequired','这台设备的固件尚不支持独立保存按键，请先更新固件。')));
+      }
+    } catch (error) {
+      if (current === generation.current) onConnectionIssue(device, error);
+    }
     finally{if(current===generation.current)setBusy(false);}
   };
   const save=async()=>{
@@ -247,7 +292,7 @@ function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|nul
       while(knobChanged.current || Object.keys(changes.current).length>0) {
         const pending=structuredClone(changes.current);const pendingKnob=knobChanged.current;const knobValue=knobDraft.current;
         const saved=await serializeDeviceSettingsSave(async()=>{
-          const baseline=await getSelectedDeviceSettings(device);
+          const baseline = await getSelectedDeviceSettings(device).catch(rethrowSettingsBaselineError);
           if(baseline.device.id!==device.id)throw new Error('Selected device identity changed; no settings written.');
           if(!baseline.keys)throw new Error(baseline.keysError ?? t('settings.deviceKeys.firmwareRequired','这台设备的固件尚不支持独立保存按键，请先更新固件。'));
           return setSelectedDeviceKeyProfile(device,baseline.revision,baseline.readToken,baseline.keys.revision,mergeDeviceKeyEdits(baseline.keys.profile,pending),pendingKnob ? knobValue : null);
@@ -261,7 +306,12 @@ function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|nul
         }
       }
       if(mounted.current && current===generation.current){setDirty(false);setMessage(t('settings.device.autoSaved','已保存到设备'));}
-    }catch(e){if(mounted.current && current===generation.current){setSaveFailed(true);setMessage(t('settings.device.autoSaveFailed','保存失败，修改已保留：')+' '+deviceSettingsError(e, t));}}
+    } catch (error) {
+      if (mounted.current && current === generation.current) {
+        setSaveFailed(true);
+        setMessage(deviceSettingsSaveMessage(device, error, t, onConnectionIssue));
+      }
+    }
     finally{saveInFlight.current=false;if(mounted.current && current===generation.current){setBusy(false);setSaving(false);}}
   };
   saveLatest.current=save;
@@ -337,13 +387,37 @@ function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|nul
   );
 }
 
-function deviceSettingsError(error: unknown, t: TFunction): string {
-  const message = error instanceof Error ? error.message : String(error);
-  const port = /^usb_settings_port_unavailable:(COM[0-9]+)$/i.exec(message)?.[1];
-  return port ? t('settings.device.usbPortUnavailable', { port }) : message;
+function deviceSettingsErrorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? '');
 }
 
-function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:(device:SettingsDevice|null)=>void;onRead:(value:SelectedDeviceSettings)=>void}) {
+class DeviceSettingsBaselineError extends Error {}
+
+function rethrowSettingsBaselineError(error: unknown): never {
+  throw new DeviceSettingsBaselineError(deviceSettingsErrorText(error));
+}
+
+function isConnectionAccessError(message: string): boolean {
+  return /usb_settings_port_unavailable:|access[ _-]*(?:is[ _-]*)?denied|permission denied|deniedby(?:system|user)|0x80070005|拒绝访问|拒絕存取|アクセスが拒否|액세스가 거부/i.test(message);
+}
+
+function deviceSettingsSaveMessage(
+  device: SettingsDevice, error: unknown, t: TFunction, onConnectionIssue: ReportConnectionIssue,
+): string {
+  const message = deviceSettingsErrorText(error);
+  if (error instanceof DeviceSettingsBaselineError || isConnectionAccessError(message)) {
+    onConnectionIssue(device, error);
+    return t('settings.device.autoSaveDraftKept');
+  }
+  return `${t('settings.device.autoSaveFailed')} ${message}`;
+}
+
+function DeviceFirmwareSettingsCard({ onSelectedChange, onRead, connectionIssue, onConnectionIssue }: {
+  onSelectedChange: (device: SettingsDevice | null) => void;
+  onRead: (value: SelectedDeviceSettings) => void;
+  connectionIssue: ConnectionIssue | null;
+  onConnectionIssue: ReportConnectionIssue;
+}) {
   const { t } = useTranslation();
   const { prefs, updatePrefs: savePrefs } = useHotkeySettings();
   const [snapshot, setSnapshot] = useState<DeviceSettingsSnapshot | null>(null);
@@ -512,7 +586,7 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
     } catch (error) {
       if (generation !== requestGeneration.current) return;
       setStatus('error');
-      setMessage(deviceSettingsError(error, t));
+      onConnectionIssue(device, error);
     }
   };
 
@@ -548,7 +622,8 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
       firstDeviceList.current = false;
     } catch (error) {
       if (generation !== listGeneration.current) return;
-      setMessage(error instanceof Error ? error.message : String(error));
+      console.warn('[settings] device discovery failed', error);
+      setMessage(t('settings.device.connectionListUnavailable'));
       setStatus('error');
     } finally { if (generation === listGeneration.current) setListing(false); }
   };
@@ -598,7 +673,8 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
       // a previous successful read, and cached/default values are never sent.
       const value=await serializeDeviceSettingsSave(async()=>{
         const baseline = await withTimeout(getSelectedDeviceSettings(device), DEVICE_SETTINGS_READ_TIMEOUT_MS,
-          t('settings.device.readTimeout', '读取超时，请确认设备仍连接后重试。'));
+          t('settings.device.readTimeout', '读取超时，请确认设备仍连接后重试。'))
+          .catch(rethrowSettingsBaselineError);
         if (baseline.device.id !== device.id) throw new Error('Selected device identity changed; no settings written.');
         const submittedForm = pendingDraft.merge(snapshotToForm(baseline.snapshot));
         const invalid = validateDeviceSettingsForm(submittedForm, t);
@@ -620,7 +696,7 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
     } catch (error) {
       if (!settingsMounted.current || generation !== requestGeneration.current) return;
       setStatus('error');
-      setMessage(t('settings.device.autoSaveFailed','保存失败，修改已保留：') + ' ' + deviceSettingsError(error, t));
+      setMessage(deviceSettingsSaveMessage(device, error, t, onConnectionIssue));
     } finally {
       settingsSaveInFlight.current=false;
     }
@@ -644,7 +720,10 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
     target.blur();
   };
   const detailText = formatDeviceSnapshotDetail(snapshot, t);
-  const footerText = validationError || message || formatDeviceSnapshotFooter(snapshot, t);
+  const issue = selectedDevice && connectionIssue?.deviceId === selectedDevice.id ? connectionIssue : null;
+  const footerText = validationError || message || (issue ? '' : formatDeviceSnapshotFooter(snapshot, t));
+  const usbLabel = t('settings.device.usbMethod', 'USB 有线');
+  const bleLabel = t('settings.device.bleMethod', '蓝牙无线');
 
   return (
     <Card className="ol-device-settings-card" style={{ padding: 20 }}>
@@ -671,8 +750,22 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
           {t('settings.device.connectionMethod', '连接方式')}
           <SelectLite value={transport} disabled={status === 'saving' || listing}
             ariaLabel={t('settings.device.connectionMethod', '连接方式')}
-            options={[{ value: 'usb', label: t('settings.device.usbMethod', 'USB 有线') }, { value: 'ble', label: t('settings.device.bleMethod', '蓝牙无线') }]}
-            onChange={method => { const next = method as 'usb' | 'ble'; setTransport(next); chooseDevice(devices.find(device => device.transport === next) ?? null); }} />
+            options={[{ value: 'usb', label: usbLabel }, { value: 'ble', label: bleLabel }]}
+            onChange={method => {
+              const next = method as 'usb' | 'ble';
+              const matching = devices.filter(device => device.transport === next);
+              setTransport(next);
+              chooseDevice(matching.find(device => device.liveSettingsRoute) ?? matching[0] ?? null);
+            }} />
+          {issue && (
+            <span data-device-connection-issue role="status"
+              style={{ fontSize: 11.5, lineHeight: 1.5, color: 'var(--ol-ink-2)' }}>
+              {t('settings.device.connectionSettingsUnavailable', {
+                connection: selectedDevice?.transport === 'usb' ? usbLabel : bleLabel,
+              })}
+              {issue.port && <> {t('settings.device.connectionSerialBusy', { port: issue.port })}</>}
+            </span>
+          )}
         </label>
         <label style={{ display: 'grid', gap: 6, fontSize: 12 }}>
           {t('settings.device.selectedDevice', '设置设备')}
