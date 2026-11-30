@@ -28,9 +28,13 @@ pub fn list_settings_devices() -> Result<Vec<SettingsDevice>, String> {
                 id: settings_usb_id(&port),
                 transport: "usb".into(),
                 label: format!("{} · {}", port.port_name, serial),
+                live_settings_route: false,
             }
         })
         .collect();
+    let live_settings_address = active_audio_control_sender()
+        .filter(|active| active.readiness.is_ready() && active.settings_service.is_some())
+        .and_then(|active| active.bluetooth_address);
     let mut connected_addresses = std::collections::HashSet::new();
     let mut paired_names = std::collections::HashMap::new();
     // Read only the local pairing index; no GATT connections are opened to
@@ -87,6 +91,7 @@ pub fn list_settings_devices() -> Result<Vec<SettingsDevice>, String> {
                 result.push(SettingsDevice {
                     id: format!("ble:{id}"),
                     transport: "ble".into(),
+                    live_settings_route: live_settings_address == Some(address),
                     label: format!(
                         "{} · {}",
                         if name.is_empty() { "Listener" } else { &name },
@@ -409,7 +414,22 @@ pub fn with_settings_device<T>(
                 .dtr_on_open(false)
                 .timeout(Duration::from_millis(120))
                 .open()
-                .map_err(|e| e.to_string())?;
+                .map_err(|error| {
+                    // serialport folds Windows ACCESS_DENIED and FILE_NOT_FOUND into
+                    // NoDevice. Rechecking the immutable USB identity distinguishes an
+                    // unavailable handle from a board removed during the open.
+                    let unavailable = match error.kind() {
+                        serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied) => true,
+                        serialport::ErrorKind::NoDevice => serialport::available_ports()
+                            .is_ok_and(|ports| ports.iter().any(|entry| settings_usb_id(entry) == selected.id)),
+                        _ => false,
+                    };
+                    if unavailable {
+                        format!("usb_settings_port_unavailable:{}", port.port_name)
+                    } else {
+                        error.to_string()
+                    }
+                })?;
             let _ = handle.write_data_terminal_ready(false);
             let _ = handle.write_request_to_send(false);
             // Keep the same OS handle throughout: COM reuse cannot redirect

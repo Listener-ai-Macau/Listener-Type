@@ -5,6 +5,19 @@ import { createContext, useContext, type CSSProperties, type ReactNode } from 'r
 
 const SettingLabelContext = createContext<string | undefined>(undefined);
 
+export function SettingsHeading({ title, description }: { title: string; description?: string }) {
+  return (
+    <div style={{ minWidth: 0, marginBottom: 8 }}>
+      <h3 style={{ margin: 0, fontSize: 13, fontWeight: 600, lineHeight: 1.4 }}>{title}</h3>
+      {description && (
+        <p style={{ margin: '4px 0 0', fontSize: 11.5, lineHeight: 1.5, color: 'var(--ol-ink-4)' }}>
+          {description}
+        </p>
+      )}
+    </div>
+  );
+}
+
 interface SettingRowProps {
   label: string;
   desc?: string;

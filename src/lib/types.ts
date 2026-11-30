@@ -713,6 +713,7 @@ export interface SettingsDevice {
   id: string;
   transport: 'usb' | 'ble';
   label: string;
+  liveSettingsRoute?: boolean;
 }
 
 export interface DeviceKeyProfile {

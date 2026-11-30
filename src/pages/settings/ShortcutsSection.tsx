@@ -11,7 +11,7 @@ import {
 } from '../../lib/ipc';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { Card } from '../_atoms';
-import { SettingRow } from './shared';
+import { SettingsHeading, SettingRow } from './shared';
 
 const UNBOUND_SHORTCUT = { primary: '', modifiers: [] as string[] };
 
@@ -34,9 +34,7 @@ export function ShortcutsSection() {
 
   return (
     <Card>
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
-        {t('settings.shortcuts.title')}
-      </div>
+      <SettingsHeading title={t('settings.shortcuts.title')} />
       <p data-shortcut-defaults-note style={{ fontSize: 12, lineHeight: 1.6, color: 'var(--ol-ink-3)' }}>{t('shortcutDefaults.description')}</p>
       <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginTop: 4, marginBottom: 6 }}>
         {capability.requiresAccessibilityPermission

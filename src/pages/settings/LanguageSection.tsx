@@ -13,7 +13,7 @@ import {
 } from '../../i18n';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { Card } from '../_atoms';
-import { SettingRow } from './shared';
+import { SettingsHeading, SettingRow } from './shared';
 
 export function LanguageSection() {
   const { t } = useTranslation();
@@ -46,8 +46,7 @@ export function LanguageSection() {
 
   return (
     <Card>
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{t('settings.language.title')}</div>
-      <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginBottom: 6 }}>{t('settings.language.desc')}</div>
+      <SettingsHeading title={t('settings.language.title')} description={t('settings.language.desc')} />
       <SettingRow label={t('settings.language.label')} desc={t('settings.language.labelDesc')}>
         <SelectLite
           value={pref}

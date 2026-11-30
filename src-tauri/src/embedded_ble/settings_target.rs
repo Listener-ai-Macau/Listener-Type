@@ -9,6 +9,9 @@ pub struct SettingsDevice {
     pub id: String,
     pub transport: String,
     pub label: String,
+    /// The target already has a ready BLE settings service.
+    #[serde(default)]
+    pub live_settings_route: bool,
 }
 
 pub trait SettingsIo {

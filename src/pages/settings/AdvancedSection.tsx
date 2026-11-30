@@ -5,7 +5,7 @@ import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { Card, Collapsible } from '../_atoms';
 import { LanguageSection } from './LanguageSection';
 import { PermissionsSection } from './PermissionsSection';
-import { SettingRow, Toggle } from './shared';
+import { SettingsHeading, SettingRow, Toggle } from './shared';
 
 // The operating system owns launch-at-login state.
 async function autostartIsEnabled(): Promise<boolean> {
@@ -88,9 +88,7 @@ function StartupSettings() {
   const { prefs, capability, updatePrefs } = useHotkeySettings();
   return (
     <Card>
-      <h3 style={{ fontSize: 13, fontWeight: 600, margin: '0 0 4px' }}>
-        {t('settings.recording.startupGroupTitle')}
-      </h3>
+      <SettingsHeading title={t('settings.recording.startupGroupTitle')} />
       <AutostartRow />
       {prefs && (
         <>

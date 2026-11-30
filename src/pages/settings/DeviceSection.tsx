@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
 import { detectOS } from '../../components/WindowChrome';
 import { SelectLite } from '../../components/ui/SelectLite';
@@ -37,7 +38,7 @@ import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { Btn, Card, Collapsible } from '../_atoms';
 import { FirmwareOtaPanel } from './FirmwareOtaPanel';
 import { VoiceprintEnrollmentWizard } from './VoiceprintEnrollmentWizard';
-import { inputStyle, SettingRow, Toggle } from './shared';
+import { inputStyle, SettingsHeading, SettingRow, Toggle } from './shared';
 import type { EmbeddedBleProbeStatus } from '../../components/EmbeddedBleStatusPanel';
 import {
   DEFAULT_DEVICE_KEY_LED_BRIGHTNESS_PERCENT,
@@ -231,7 +232,7 @@ function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|nul
   const read=async()=>{
     if(!device || busy)return;const current=++generation.current;setBusy(true);setMessage('');
     try {const result=await getSelectedDeviceSettings(device);if(current!==generation.current)return;onRead(result);setMessage(result.keysError ?? (result.keys ? '' : t('settings.deviceKeys.firmwareRequired','这台设备的固件尚不支持独立保存按键，请先更新固件。')));}
-    catch(e){if(current===generation.current)setMessage(String(e));}
+    catch(e){if(current===generation.current)setMessage(deviceSettingsError(e, t));}
     finally{if(current===generation.current)setBusy(false);}
   };
   const save=async()=>{
@@ -260,7 +261,7 @@ function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|nul
         }
       }
       if(mounted.current && current===generation.current){setDirty(false);setMessage(t('settings.device.autoSaved','已保存到设备'));}
-    }catch(e){if(mounted.current && current===generation.current){setSaveFailed(true);setMessage(t('settings.device.autoSaveFailed','保存失败，修改已保留：')+' '+String(e));}}
+    }catch(e){if(mounted.current && current===generation.current){setSaveFailed(true);setMessage(t('settings.device.autoSaveFailed','保存失败，修改已保留：')+' '+deviceSettingsError(e, t));}}
     finally{saveInFlight.current=false;if(mounted.current && current===generation.current){setBusy(false);setSaving(false);}}
   };
   saveLatest.current=save;
@@ -279,12 +280,7 @@ function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|nul
         <fieldset disabled={busy} onBlurCapture={event=>{if(event.target instanceof HTMLInputElement)scheduleSave();}} style={{border: 0, padding: 0, margin: 0, minWidth: 0}}>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'start', gap: 12 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
-              {t('settings.deviceKeys.title')}
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', lineHeight: 1.35 }}>
-              {t('settings.deviceKeys.description')}
-            </div>
+            <SettingsHeading title={t('settings.deviceKeys.title')} description={t('settings.deviceKeys.description')} />
           </div>
           <Btn
             variant="ghost"
@@ -341,6 +337,12 @@ function SelectedDeviceKeysCard({device,value,onRead}:{device:SettingsDevice|nul
   );
 }
 
+function deviceSettingsError(error: unknown, t: TFunction): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const port = /^usb_settings_port_unavailable:(COM[0-9]+)$/i.exec(message)?.[1];
+  return port ? t('settings.device.usbPortUnavailable', { port }) : message;
+}
+
 function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:(device:SettingsDevice|null)=>void;onRead:(value:SelectedDeviceSettings)=>void}) {
   const { t } = useTranslation();
   const { prefs, updatePrefs: savePrefs } = useHotkeySettings();
@@ -350,6 +352,7 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
   const [selectedDevice, setSelectedDevice] = useState<SettingsDevice | null>(null);
   const [listing, setListing] = useState(false);
   const listGeneration = useRef(0);
+  const firstDeviceList = useRef(true);
   // Invalidates late reads after switching device or unmounting the page.
   const requestGeneration = useRef(0);
   const draft = useRef(new DeviceSettingsDraft());
@@ -509,7 +512,7 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
     } catch (error) {
       if (generation !== requestGeneration.current) return;
       setStatus('error');
-      setMessage(error instanceof Error ? error.message : String(error));
+      setMessage(deviceSettingsError(error, t));
     }
   };
 
@@ -536,7 +539,13 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
       const current = selectedDevice && available.find(device => device.id === selectedDevice.id);
       if (current) setSelectedDevice(current);
       else if (selectedDevice) chooseDevice(null);
-      else chooseDevice(available.find(device => device.transport === transport) ?? available[0] ?? null);
+      else {
+        const live = firstDeviceList.current && available.find(
+          device => device.transport === 'ble' && device.liveSettingsRoute,
+        );
+        chooseDevice(live || available.find(device => device.transport === transport) || available[0] || null);
+      }
+      firstDeviceList.current = false;
     } catch (error) {
       if (generation !== listGeneration.current) return;
       setMessage(error instanceof Error ? error.message : String(error));
@@ -611,7 +620,7 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
     } catch (error) {
       if (!settingsMounted.current || generation !== requestGeneration.current) return;
       setStatus('error');
-      setMessage(t('settings.device.autoSaveFailed','保存失败，修改已保留：')+' '+(error instanceof Error ? error.message : String(error)));
+      setMessage(t('settings.device.autoSaveFailed','保存失败，修改已保留：') + ' ' + deviceSettingsError(error, t));
     } finally {
       settingsSaveInFlight.current=false;
     }
@@ -643,11 +652,7 @@ function DeviceFirmwareSettingsCard({onSelectedChange,onRead}:{onSelectedChange:
         onBlur={event=>{if(event.target instanceof HTMLInputElement)void persistForm();}}
         onPointerUp={event=>{if(event.target instanceof HTMLInputElement && event.target.type==='range')void persistForm();}}>
       <div className="ol-device-settings-header" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 12, marginBottom: 12 }}>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 15, fontWeight: 700 }}>
-            {t('settings.device.configTitle', '设备设置')}
-          </div>
-        </div>
+        <SettingsHeading title={t('settings.device.configTitle', '设备设置')} />
         <div className="ol-device-settings-toolbar" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' }}>
           <div className="ol-device-readwrite-row" style={{ display: 'flex', gap: 8 }}>
             <Btn variant="ghost" size="sm" icon={status === 'loading' ? undefined : 'refresh'} onClick={() => void refresh()} disabled={readDisabled} style={{ height: 34, justifyContent: 'center', minWidth: 0, whiteSpace: 'nowrap' }}>

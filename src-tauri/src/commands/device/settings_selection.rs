@@ -299,11 +299,13 @@ mod tests {
             id: "usb:A".into(),
             transport: "usb".into(),
             label: "B".into(),
+            live_settings_route: false,
         };
         let b = SettingsDevice {
             id: "ble:B".into(),
             transport: "ble".into(),
             label: "B".into(),
+            live_settings_route: false,
         };
         let token = issue_read_token(&a, 7);
         assert!(claim_read_token(&token, &b, 7).is_err());
@@ -456,7 +458,12 @@ mod tests {
         let mut a = board();
         let mut changes = request(&a);
         changes.ble_name = "TheSelectedListener".into();
-        let device = SettingsDevice {id:"ble:exact-board".into(),transport:"ble".into(),label:"B".into()};
+        let device = SettingsDevice {
+            id: "ble:exact-board".into(),
+            transport: "ble".into(),
+            label: "B".into(),
+            live_settings_route: false,
+        };
         let saved = write_and_read_selected_settings(&mut a,&device,7,&changes).unwrap();
         assert_eq!(saved.snapshot.ble_name, changes.ble_name);
         assert!(saved.snapshot.ble_name_pending_restart);
@@ -476,7 +483,12 @@ mod tests {
         a.disconnect_on_apply = true;
         let mut changes = request(&a);
         changes.ble_name = "SelectedRenamedBoard".into();
-        let device = SettingsDevice {id:"ble:exact-board".into(),transport:"ble".into(),label:"B".into()};
+        let device = SettingsDevice {
+            id: "ble:exact-board".into(),
+            transport: "ble".into(),
+            label: "B".into(),
+            live_settings_route: false,
+        };
         let saved = write_and_read_selected_settings(&mut a,&device,7,&changes)
             .expect("A committed rename must not fail merely because it retires the original capture");
         assert_eq!(saved.snapshot.ble_name,changes.ble_name);
@@ -491,7 +503,12 @@ mod tests {
         a.disconnect_on_apply=true;
         a.fail_apply_ack=true;
         let mut changes=request(&a);changes.ble_name="CommittedName".into();
-        let device=SettingsDevice{id:"ble:exact-board".into(),transport:"ble".into(),label:"B".into()};
+        let device = SettingsDevice {
+            id: "ble:exact-board".into(),
+            transport: "ble".into(),
+            label: "B".into(),
+            live_settings_route: false,
+        };
         let saved=write_and_read_selected_settings(&mut a,&device,7,&changes).unwrap();
         assert_eq!(saved.snapshot.ble_name,changes.ble_name);
         assert!(saved.snapshot.ble_name_pending_restart);

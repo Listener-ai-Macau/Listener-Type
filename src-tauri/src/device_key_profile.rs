@@ -442,6 +442,7 @@ mod tests {
             id: "ble:A".into(),
             transport: "ble".into(),
             label: "same".into(),
+            live_settings_route: false,
         };
         let b = SettingsDevice {
             id: "ble:B".into(),

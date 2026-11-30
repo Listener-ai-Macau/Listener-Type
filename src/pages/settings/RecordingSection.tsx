@@ -31,8 +31,8 @@ import type {
 } from '../../lib/types';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { SelectLite } from '../../components/ui/SelectLite';
-import { Card, Collapsible } from '../_atoms';
-import { SettingRow, Toggle, inputStyle } from './shared';
+import { Btn, Card, Collapsible } from '../_atoms';
+import { SettingsHeading, SettingRow, Toggle, inputStyle } from './shared';
 import { currentPlatform } from '../../lib/hotkey';
 import { MicrophoneWakeSettings } from './MicrophoneWakeSettings';
 import { DictationOutputSettings } from './DictationOutputSettings';
@@ -932,8 +932,7 @@ export function RecordingSection({ onSetupListener }: { onSetupListener?: () => 
   return (
     <>
     <Card>
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{t('settings.recording.title')}</div>
-      <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginBottom: 6 }}>{t('settings.recording.desc')}</div>
+      <SettingsHeading title={t('settings.recording.title')} description={t('settings.recording.desc')} />
       {waylandCliMode && <WaylandHotkeyCallout />}
       <SettingRow label={t('settings.recording.hotkeyLabel')} desc={hotkeyDesc}>
         <ShortcutRecorder
@@ -963,51 +962,22 @@ export function RecordingSection({ onSetupListener }: { onSetupListener?: () => 
         </SettingRow>
       )}
       <SettingRow label={t('settings.recording.inputSourceLabel')} desc={t('settings.recording.inputSourceDesc')}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%', maxWidth: 430 }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignSelf: 'stretch', gap: 2, padding: 2, borderRadius: 8, background: 'var(--ol-control-track)' }}>
-            {([
-              ['automatic', t('settings.recording.inputSourceAutomatic'), 'bolt'],
-              ['microphone', t('settings.recording.inputSourceMicrophone'), 'mic'],
-              ['embeddedBle', t('settings.recording.inputSourceEmbeddedBle'), 'bolt'],
-            ] as const).map(([value, label, icon]) => {
-              const active = prefs.dictationInputSourceUserOverridden
-                ? selectedInputSource === value : value === 'automatic';
-              return (
-                <button
-                  key={value}
-                  aria-pressed={active}
-                  onClick={() => onDictationInputSourceChange(value)}
-                  style={{
-                    minWidth: 0,
-                    flex: value === 'automatic' ? '1 0 100%' : '1 1 100px',
-                    height: 28,
-                    padding: '0 10px',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    border: 0,
-                    borderRadius: 6,
-                    fontFamily: 'inherit',
-                    background: active ? 'var(--ol-control-active)' : 'transparent',
-                    color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
-                    boxShadow: active ? 'var(--ol-control-active-shadow)' : 'none',
-                    cursor: 'default',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                    transition: 'background 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick), box-shadow 0.18s var(--ol-motion-soft)',
-                  }}
-                >
-                  <Icon name={icon} size={13} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
-                </button>
-              );
-            })}
-          </div>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8, width: '100%' }}>
+          <SelectLite
+            ariaLabel={t('settings.recording.inputSourceLabel')}
+            value={prefs.dictationInputSourceUserOverridden ? selectedInputSource : 'automatic'}
+            options={[
+              { value: 'automatic', label: t('settings.recording.inputSourceAutomatic') },
+              { value: 'microphone', label: t('settings.recording.inputSourceMicrophone') },
+              { value: 'embeddedBle', label: t('settings.recording.inputSourceEmbeddedBle') },
+            ]}
+            onChange={value => onDictationInputSourceChange(value as DictationInputSource | 'automatic')}
+            style={{ width: '100%', maxWidth: 220 }}
+          />
           {onSetupListener && (
-            <button type="button" onClick={onSetupListener} style={{ ...inputStyle, alignSelf: 'flex-start', cursor: 'pointer', fontSize: 12 }}>
+            <Btn size="sm" variant="ghost" onClick={onSetupListener}>
               {t('settings.recording.setupListenerOptional')}
-            </button>
+            </Btn>
           )}
         </div>
       </SettingRow>
@@ -1029,8 +999,8 @@ export function RecordingSection({ onSetupListener }: { onSetupListener?: () => 
             style={{
               ...inputStyle,
               flex: '0 0 auto',
-              width: 200,
-              maxWidth: '100%',
+              width: '100%',
+              maxWidth: 220,
               height: 32,
               minWidth: 0,
               alignSelf: 'flex-start',

@@ -21,6 +21,7 @@ with sync_playwright() as playwright:
             localStorage.setItem('ol.locale', 'zh-CN');
             sessionStorage.setItem('ol.blePairingPromptDeferredThisSession', '1');
             window.listenerTestCalls = [];
+            window.listenerSettingsReads = [];
             window.listenerSettingsFixture = (cmd, args, mock) => {
                 window.listenerTestCalls.push(cmd);
                 if (cmd === 'get_credentials') return {
@@ -28,6 +29,15 @@ with sync_playwright() as playwright:
                     activeAsrProvider: 'companion-paraformer-large',
                     asrConfigured: true,
                 };
+                if (cmd === 'list_settings_devices') return [
+                    {id: 'usb:COM16:test', transport: 'usb', label: 'COM16'},
+                    {id: 'ble:stale', transport: 'ble', label: 'Offline Listener', liveSettingsRoute: false},
+                    {id: 'ble:live', transport: 'ble', label: 'Connected Listener', liveSettingsRoute: true},
+                ];
+                if (cmd === 'get_selected_device_settings') {
+                    window.listenerSettingsReads.push(args.device.id);
+                    if (args.device.transport === 'usb') throw new Error('usb_settings_port_unavailable:COM16');
+                }
                 if (cmd === 'get_settings') return {
                     ...mock(),
                     chineseScriptPreference: 'simplified',
@@ -76,6 +86,23 @@ with sync_playwright() as playwright:
         page.get_by_title("设置", exact=True).click()
         expect(nav.get_by_role("button")).to_have_text(["录音", "设备", "快捷键", "提供商", "高级"])
         expect(page.get_by_text("开机自启", exact=True)).to_have_count(0)
+        source = page.get_by_role("combobox", name="输入源", exact=True)
+        expect(source).to_have_text("自动（设备优先）")
+        source.click()
+        expect(page.get_by_role("option")).to_have_count(3)
+        source.press("Escape")
+        nav.get_by_role("button", name="设备", exact=True).click()
+        page.wait_for_function("window.listenerSettingsReads.length > 0")
+        assert page.evaluate("window.listenerSettingsReads[0]") == "ble:live"
+        transport = page.get_by_role("combobox", name="连接方式", exact=True)
+        expect(transport).to_have_text("蓝牙无线")
+        transport.click()
+        page.get_by_role("option", name="USB 有线", exact=True).click()
+        expect(page.get_by_text("COM16 无法打开", exact=False)).to_be_visible()
+        expect(transport).to_have_text("USB 有线")
+        assert not any(cmd.startswith("set_selected_device") for cmd in page.evaluate("window.listenerTestCalls"))
+        checks.append("Recording uses the shared selector. Device settings default to the live BLE route and explain an explicitly selected, busy USB port.")
+
         nav.get_by_role("button", name="高级", exact=True).click()
         expect(page.get_by_role("heading", name="启动", exact=True)).to_be_visible()
         for control in ["开机自启", "启动时静默运行", "自动检查更新", "界面语言"]:

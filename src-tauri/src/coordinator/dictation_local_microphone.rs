@@ -582,6 +582,27 @@ fn admit_local_device_phrase(
     }
 }
 
+fn local_phrase_text_to_append(
+    display: &str, before: &str, delivered_key: &str, allow_stable_prefix: bool,
+) -> Option<String> {
+    if let Some(delta) = display.strip_prefix(before) {
+        return Some(delta.to_owned());
+    }
+    if !allow_stable_prefix || delivered_key.is_empty()
+        || embedded_audio_partial_preview_stability_key(before) != delivered_key
+    {
+        return None;
+    }
+    let tail = pause_early_final_remainder(display, before, delivered_key)?;
+    if before.ends_with(|ch: char| ch.is_ascii_alphanumeric())
+        && tail.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+    {
+        Some(format!(" {tail}"))
+    } else {
+        Some(tail)
+    }
+}
+
 fn append_companion_phrase(
     inner: &Arc<Inner>, owner: SessionId, capture: &Arc<LocalDictationCapture>,
     start: u64, end: u64, phrase: &str, source: DictationInputSource, sealed: bool,
@@ -622,16 +643,11 @@ fn append_companion_phrase(
     let (before, delivered_key) = pause_early_delivery_session_state(inner, owner);
     let provisional = inner.embedded_audio_pause_early_delivery.lock()
         .provisional_local_paste_session == Some(owner);
-    let delta = display.strip_prefix(&before).map(str::to_owned).or_else(|| {
-        provisional.then(|| pause_early_final_remainder(&display, &before, &delivered_key))
-            .flatten().map(|tail| {
-                if before.ends_with(|ch: char| ch.is_ascii_alphanumeric())
-                    && tail.starts_with(|ch: char| ch.is_ascii_alphanumeric()) {
-                    format!(" {tail}")
-                } else { tail }
-            })
-    });
-    let Some(delta) = delta else {
+    // A sealed phrase can change how the renderer decorates the already
+    // displayed boundary. Use the same content alignment as final delivery
+    // before appending only the new suffix. This does not revise editor text.
+    let Some(delta) = local_phrase_text_to_append(&display, &before, &delivered_key, sealed || provisional) else {
+        log::info!("[local-dictation] phrase not submitted session_id={owner} reason=delivered_prefix_mismatch sealed={sealed}");
         return LocalPhraseDispatch::Finished;
     };
     if delta.trim().is_empty() {
@@ -1007,6 +1023,28 @@ mod local_microphone_tests {
         assert!(!pending.try_begin(async { panic!("one verifier per active recording") }));
         release_verification.send(()).unwrap();
         pending.job.take().unwrap().await.unwrap();
+    }
+
+    #[test]
+    fn sealed_phrase_can_append_after_rendered_boundary_changes() {
+        let before = "请先看这一段，";
+        let key = embedded_audio_partial_preview_stability_key(before);
+        let delta = local_phrase_text_to_append("请先看这一段。再看结尾。", before, &key, true);
+        assert_eq!(delta.as_deref(), Some("再看结尾。"));
+        assert_eq!(
+            local_phrase_text_to_append("请先看上一段。再看结尾。", before, &key, true),
+            None,
+        );
+        assert_eq!(
+            local_phrase_text_to_append("请先看这一段。再看结尾。", before, &key, false),
+            None,
+        );
+        let english = "Keep this";
+        let key = embedded_audio_partial_preview_stability_key(english);
+        assert_eq!(
+            local_phrase_text_to_append("KEEP THIS first", english, &key, true).as_deref(),
+            Some(" first"),
+        );
     }
 
     #[test]
