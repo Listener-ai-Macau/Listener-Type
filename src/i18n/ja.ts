@@ -1112,7 +1112,6 @@ export const ja: typeof zhCN = {
       llmDesc: 'OpenAI 互換プロトコル、複数のサプライヤー切り替えに対応。',
       providerLabel: 'サプライヤー',
       llmProviderDesc: '選択するとデフォルトの Base URL が自動入力されます。',
-      credentialStorageNotice: '認証情報は OS の認証情報ストアに保存されます。旧バージョンのローカル JSON 認証情報はストアへ移行され、書き込み成功後に削除されます。',
       codexOAuthNotice: 'Codex OAuth はローカルの Codex ログイン状態（~/.codex/auth.json）を使用します。Listener Type は API Key や Base URL を保存しません。',
       setupGuide: {
         "title": "{{provider}} の文章処理を設定する",

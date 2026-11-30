@@ -50,7 +50,6 @@ interface NavItem {
 }
 
 const NAV_BASE: Array<Omit<NavItem, 'name'>> = [
-  { id: 'overview', icon: 'overview', cmp: Overview },
   { id: 'history', icon: 'history', cmp: History },
   { id: 'vocab', icon: 'vocab', cmp: Vocab },
   { id: 'style', icon: 'style', cmp: Style },
@@ -66,7 +65,7 @@ const isToolTab = (tab: AppTab) => tab !== 'overview' && tab !== 'history' && ta
 
 const BLE_PAIRING_PROMPT_ACK_KEY = 'ol.blePairingPromptAck';
 const BLE_PAIRING_PROMPT_DEFERRED_KEY = 'ol.blePairingPromptDeferredThisSession';
-const DEV_SETTINGS_SECTIONS: SettingsSectionId[] = ['recording', 'device', 'providers', 'localAsr', 'shortcuts', 'permissions', 'language'];
+const DEV_SETTINGS_SECTIONS: SettingsSectionId[] = ['recording', 'device', 'providers', 'localAsr', 'shortcuts', 'advanced', 'permissions', 'language'];
 
 interface FloatingShellProps {
   os?: OS;
@@ -175,7 +174,7 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
       settingsShortcuts: 'shortcuts',
       settingsPermissions: 'permissions',
       settingsLanguage: 'language',
-      settingsAdvanced: 'providers',
+      settingsAdvanced: 'advanced',
     };
     const settingsSection = settingsPages[page];
     if (settingsSection) {
@@ -464,6 +463,10 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
                   showFirstUseGuide={!firstUseGuideHidden || firstUseGuideReopened}
                   onDismissOverview={dismissOverview}
                   onOpenRecordingSettings={() => openSettings('recording')}
+                  onOpenProviders={purpose => openSettings(
+                    purpose === 'local' ? 'localAsr' : 'providers',
+                    purpose === 'text' ? 'llm' : undefined,
+                  )}
                   onStartDemoMode={startProviderDemoMode}
                   onOpenStyles={() => openQuickTrial()}
                   onOpenLocalTranslation={() => openQuickTrial('English')}

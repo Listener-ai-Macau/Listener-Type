@@ -1112,7 +1112,6 @@ export const ko: typeof zhCN = {
       llmDesc: 'OpenAI 호환 프로토콜, 다양한 공급자 전환 지원.',
       providerLabel: '공급자',
       llmProviderDesc: '선택 시 Base URL 기본값이 자동 입력됩니다.',
-      credentialStorageNotice: '자격 증명은 OS 자격 증명 저장소에 저장됩니다. 이전 로컬 JSON 자격 증명은 저장소로 마이그레이션되고, 쓰기 성공 후 삭제됩니다.',
       codexOAuthNotice: 'Codex OAuth는 로컬 Codex 로그인 상태(~/.codex/auth.json)를 사용합니다. Listener Type는 API Key나 Base URL을 저장하지 않습니다.',
       setupGuide: {
         "title": "{{provider}} 텍스트 처리 설정",

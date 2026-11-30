@@ -9,8 +9,7 @@ import { RecordingSection } from './settings/RecordingSection';
 import { DeviceSection } from './settings/DeviceSection';
 import { ProvidersSection } from './settings/ProvidersSection';
 import { ShortcutsSection } from './settings/ShortcutsSection';
-import { PermissionsSection } from './settings/PermissionsSection';
-import { LanguageSection } from './settings/LanguageSection';
+import { AdvancedSection } from './settings/AdvancedSection';
 import { LocalAsr } from './LocalAsr';
 
 export { Toggle } from './settings/shared';
@@ -23,14 +22,16 @@ interface SettingsProps {
   onSetupListener?: () => void;
 }
 // "关于" tab 已移除（内容并入外层 SettingsModal 的 About 页，避免设置内外重复入口）。
-export type SettingsSectionId = 'recording' | 'device' | 'providers' | 'localAsr' | 'shortcuts' | 'permissions' | 'language';
+export type SettingsSectionId = 'recording' | 'device' | 'providers' | 'localAsr' | 'shortcuts' | 'advanced' | 'permissions' | 'language';
 
-const SECTION_ORDER: SettingsSectionId[] = ['recording', 'device', 'shortcuts', 'providers', 'language', 'permissions'];
+const SECTION_ORDER: SettingsSectionId[] = ['recording', 'device', 'shortcuts', 'providers', 'advanced'];
 
 export function Settings({ embedded = false, initialSection = 'recording', initialProviderFocus, onSetupListener }: SettingsProps) {
   const { t } = useTranslation();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [providerFocus, setProviderFocus] = useState(initialProviderFocus);
+  const advancedAnchor = section === 'language' || section === 'permissions' ? section : null;
+  const activeSection = advancedAnchor ? 'advanced' : section === 'localAsr' ? 'providers' : section;
 
   useEffect(() => {
     setSection(initialSection);
@@ -42,11 +43,17 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
   const sectionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const contentRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    contentRef.current?.scrollTo({ top: 0, behavior: 'auto' });
-  }, [section, providerFocus]);
+    const content = contentRef.current;
+    if (!content) return;
+    const anchor = advancedAnchor && content.querySelector(`[data-advanced-section="${advancedAnchor}"]`);
+    const top = anchor
+      ? anchor.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop
+      : 0;
+    content.scrollTo({ top, behavior: 'auto' });
+  }, [section, providerFocus, advancedAnchor]);
   const [pillRect, setPillRect] = useState<{ top: number; height: number } | null>(null);
   useLayoutEffect(() => {
-    const idx = SECTION_ORDER.indexOf(section === 'localAsr' ? 'providers' : section);
+    const idx = SECTION_ORDER.indexOf(activeSection);
     const el = sectionRefs.current[idx];
     if (!el) return;
     const measure = () => setPillRect({ top: el.offsetTop, height: el.offsetHeight });
@@ -55,7 +62,7 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
     observer.observe(el);
     if (el.parentElement) observer.observe(el.parentElement);
     return () => observer.disconnect();
-  }, [section, t]);
+  }, [activeSection, t]);
 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -110,11 +117,13 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
             />
           )}
           {SECTION_ORDER.map((s, i) => {
-            const active = section === s || (section === 'localAsr' && s === 'providers');
+            const active = activeSection === s;
             return (
               <button
                 key={s}
                 ref={el => { sectionRefs.current[i] = el; }}
+                type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => { setSection(s); setProviderFocus(undefined); }}
                 className={active ? 'ol-nav-btn ol-nav-btn-active' : 'ol-nav-btn'}
                 style={{
@@ -159,8 +168,7 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
             <LocalAsr />
           </>}
           {section === 'shortcuts' && <ShortcutsSection />}
-          {section === 'permissions' && <PermissionsSection />}
-          {section === 'language' && <LanguageSection />}
+          {activeSection === 'advanced' && <AdvancedSection showPermissionsInitially={advancedAnchor === 'permissions'} />}
         </div>
       </div>
     </>

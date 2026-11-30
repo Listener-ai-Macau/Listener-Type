@@ -509,15 +509,8 @@ export function ProvidersSection({ onOpenLocalAsr, prioritizeTextService = false
         <ProviderTools key={committedLlmProvider} kind="llm" modelAccount="ark.model_id" onModelSelected={() => setLlmModelRevision(v => v + 1)} />
       </Card>
   );
-  return (
-    <>
-      <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', lineHeight: 1.6, marginBottom: 10 }}>
-        {t('settings.providers.credentialStorageNotice')}
-      </div>
-      <ProviderPurposePanels speech={asrCard} text={llmCard} prioritizeText={prioritizeTextService}
-        textOnly={textOnly} speechOnly={speechOnly} />
-    </>
-  );
+  return <ProviderPurposePanels speech={asrCard} text={llmCard} prioritizeText={prioritizeTextService}
+    textOnly={textOnly} speechOnly={speechOnly} />;
 }
 
 // ─── Provider Proxy Settings ──────────────────────────────────────────

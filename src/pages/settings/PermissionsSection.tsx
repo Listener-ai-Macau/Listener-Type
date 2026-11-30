@@ -23,7 +23,7 @@ import type {
 } from '../../lib/types';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import i18n from '../../i18n';
-import { Btn, Card, Pill } from '../_atoms';
+import { Btn, Pill } from '../_atoms';
 import { SettingRow } from './shared';
 import { newerNetworkHealth, networkHealthPresentation, type NetworkHealthView } from '../../lib/networkHealth';
 
@@ -116,8 +116,7 @@ export function PermissionsSection() {
   const networkPresentation = networkHealthPresentation(network);
 
   return (
-    <Card>
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{t('settings.permissions.title')}</div>
+    <>
       <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginBottom: 6 }}>
         {desc}
       </div>
@@ -179,7 +178,7 @@ export function PermissionsSection() {
           </Pill>
         </div>
       </SettingRow>
-    </Card>
+    </>
   );
 }
 

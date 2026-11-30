@@ -1,0 +1,109 @@
+"""Verify Settings navigation in an isolated Windows browser with mocked IPC."""
+import argparse
+import json
+import re
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--url", required=True)
+parser.add_argument("--report", type=Path, required=True)
+args = parser.parse_args()
+checks = []
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(headless=True, channel="msedge")
+    try:
+        page = browser.new_page(viewport={"width": 1180, "height": 760}, locale="zh-CN")
+        page.set_default_timeout(8000)
+        page.add_init_script("""
+            localStorage.setItem('ol.locale', 'zh-CN');
+            sessionStorage.setItem('ol.blePairingPromptDeferredThisSession', '1');
+            window.listenerTestCalls = [];
+            window.listenerSettingsFixture = (cmd, args, mock) => {
+                window.listenerTestCalls.push(cmd);
+                if (cmd === 'get_credentials') return {
+                    ...mock(),
+                    activeAsrProvider: 'companion-paraformer-large',
+                    asrConfigured: true,
+                };
+                if (cmd === 'get_settings') return {
+                    ...mock(),
+                    chineseScriptPreference: 'simplified',
+                    outputLanguagePreference: 'zhCn',
+                };
+                return mock();
+            };
+        """)
+        fixture = "if (!isTauri) {\n    return mock();\n  }"
+
+        def route_ipc(route):
+            response = route.fetch()
+            script = response.text()
+            assert script.count(fixture) == 1
+            script = script.replace(fixture, """if (!isTauri) {
+    return window.listenerSettingsFixture(cmd, args, mock);
+  }""", 1)
+            route.fulfill(response=response, body=script)
+
+        page.route(re.compile(r"/src/lib/ipc\.ts(?:\?.*)?$"), route_ipc)
+        page.goto(args.url, wait_until="domcontentloaded")
+        services = page.locator("[data-overview-services]")
+        expect(services).to_contain_text("Paraformer")
+        nav = page.locator(".ol-settings-nav")
+
+        for index, purpose in [(0, "speech"), (1, "text"), (0, "speech")]:
+            services.get_by_role("button").nth(index).click()
+            expect(nav.locator("[aria-current=page]")).to_have_text("提供商")
+            expect(page.locator(f'[data-provider-panel="{purpose}"]')).to_be_visible()
+            expect(page.locator('[data-provider-purpose] [aria-pressed="true"]')).to_have_count(1)
+            expect(page.locator("dialog[open]")).to_have_count(0)
+            expect(page.get_by_text("旧版本地 JSON 凭据", exact=False)).to_have_count(0)
+            page.get_by_title("关闭", exact=True).click()
+        checks.append("Both Overview cards open the correct tab of the original Settings menu, including re-entry.")
+
+        services.get_by_role("button").first.click()
+        page.get_by_role("button", name="准备本地识别", exact=True).click()
+        expect(nav.locator("[aria-current=page]")).to_have_text("提供商")
+        local_models = ["SenseVoice", "Paraformer Large"]
+        for model in local_models:
+            expect(page.locator("strong").filter(has_text=model)).to_be_visible()
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        page.get_by_title("关闭", exact=True).click()
+        checks.append("Local model preparation is reachable inside Providers from the speech card.")
+
+        page.get_by_title("设置", exact=True).click()
+        expect(nav.get_by_role("button")).to_have_text(["录音", "设备", "快捷键", "提供商", "高级"])
+        expect(page.get_by_text("开机自启", exact=True)).to_have_count(0)
+        nav.get_by_role("button", name="高级", exact=True).click()
+        expect(page.get_by_role("heading", name="启动", exact=True)).to_be_visible()
+        for control in ["开机自启", "启动时静默运行", "自动检查更新", "界面语言"]:
+            expect(page.get_by_text(control, exact=True).first).to_be_visible()
+        permissions = page.locator('[data-advanced-section="permissions"]')
+        permission_button = permissions.get_by_role("button", name="权限", exact=True)
+        expect(permission_button).to_have_attribute("aria-expanded", "false")
+        assert "check_microphone_permission" not in page.evaluate("window.listenerTestCalls")
+        permission_button.click()
+        expect(permission_button).to_have_attribute("aria-expanded", "true")
+        page.wait_for_function("window.listenerTestCalls.includes('check_microphone_permission')")
+        checks.append("Advanced contains startup, language and permission controls; microphone permission is checked only after opening Permissions.")
+
+        for destination in ["language", "permissions"]:
+            page.goto(f"{args.url}?openSettings={destination}", wait_until="domcontentloaded")
+            expect(nav.locator("[aria-current=page]")).to_have_text("高级")
+            expect(page.locator(f'[data-advanced-section="{destination}"]')).to_be_in_viewport()
+        checks.append("Existing language and permissions routes still open the relevant section in Advanced.")
+
+        calls = page.evaluate("window.listenerTestCalls")
+        assert "get_settings" in calls
+        assert not any(command.startswith(("set_", "prepare_", "start_")) for command in calls), calls
+        checks.append("Opening settings does not write settings, prepare a model or start recording.")
+    finally:
+        browser.close()
+
+args.report.parent.mkdir(parents=True, exist_ok=True)
+args.report.write_text(json.dumps({"passed": True, "checks": checks}, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+for check in checks:
+    print(check)

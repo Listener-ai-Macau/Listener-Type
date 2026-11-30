@@ -1152,7 +1152,6 @@ export const zhCN = {
       llmDesc: 'OpenAI 兼容协议，支持多家供应商切换。',
       providerLabel: '供应商',
       llmProviderDesc: '选择后将自动填入 Base URL 默认值。',
-      credentialStorageNotice: '凭据保存在系统凭据库中。旧版本地 JSON 凭据会迁移到系统凭据库，并在成功写入后删除。',
       codexOAuthNotice: 'Codex OAuth 使用本机 Codex 登录状态（~/.codex/auth.json），无需在 Listener Type 中保存 API Key 或 Base URL。',
       setupGuide: {
         "title": "怎样配置{{provider}}的文字处理",

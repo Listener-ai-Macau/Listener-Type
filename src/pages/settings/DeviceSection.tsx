@@ -137,6 +137,7 @@ const DEVICE_KEY_APP_PAGES: DeviceCustomKeyAppPage[] = [
   'settingsDevice',
   'settingsProviders',
   'settingsShortcuts',
+  'settingsAdvanced',
   'settingsPermissions',
   'settingsLanguage',
 ];
@@ -1607,7 +1608,7 @@ function DeviceKeyMappingControl({
         />
         {mapping.action === 'openApp' && (
           <SelectLite
-            value={mapping.appPage === 'settingsAdvanced' ? 'settingsProviders' : mapping.appPage ?? 'settingsDevice'}
+            value={mapping.appPage ?? 'settingsDevice'}
             onChange={value => void onChange({ ...mapping, appPage: value as DeviceCustomKeyAppPage })}
             options={DEVICE_KEY_APP_PAGES.map(page => ({
               value: page,

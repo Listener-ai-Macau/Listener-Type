@@ -1,7 +1,7 @@
 // RecordingSection + 内嵌子组件，从 Settings.tsx 拆出。
 // 包含：WaylandHotkeyCallout, HotkeyRecorder, MicrophonePickerDialog,
 // normalizeKeyboardHotkeyCode, mouseButtonToHotkeyCode,
-// LevelMeter, AutostartRow, autostartIsEnabled/Enable/Disable, RecordingSection。
+// LevelMeter, CapsulePositionReset, RecordingSection。
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -36,21 +36,6 @@ import { SettingRow, Toggle, inputStyle } from './shared';
 import { currentPlatform } from '../../lib/hotkey';
 import { MicrophoneWakeSettings } from './MicrophoneWakeSettings';
 import { DictationOutputSettings } from './DictationOutputSettings';
-
-// ─── autostart helpers（OS 持有状态，不存 prefs）──────────────────────
-
-async function autostartIsEnabled(): Promise<boolean> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<boolean>('plugin:autostart|is_enabled');
-}
-async function autostartEnable(): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('plugin:autostart|enable');
-}
-async function autostartDisable(): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('plugin:autostart|disable');
-}
 
 // ─── hotkey utilities ────────────────────────────────────────────────
 
@@ -757,10 +742,6 @@ function LevelMeter({ level }: { level: number }) {
   );
 }
 
-// ─── AutostartRow ────────────────────────────────────────────────────
-
-// 不存进 prefs：autostart 状态由 OS 持有（mac LaunchAgent plist / linux .desktop /
-// windows HKCU\Run），prefs 缓存反而会与 OS 真相不一致。issue #194。
 function CapsulePositionReset() {
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
@@ -792,68 +773,6 @@ function CapsulePositionReset() {
       {saved && <span role="status" style={{ fontSize: 11.5, color: 'var(--ol-ink-3)' }}>{t('settings.recording.capsulePositionResetDone')}</span>}
       {error && <span role="alert" style={{ fontSize: 11.5, color: 'var(--ol-err)' }}>{error}</span>}
     </div>
-  );
-}
-
-function AutostartRow() {
-  const { t } = useTranslation();
-  const [enabled, setEnabled] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  // 切 plist / 注册表失败时给用户看的错误。null = 没有失败/上次操作已成功。
-  // 不渲染等于把失败吞掉 —— Windows 写 HKCU\Run 被组策略拦、macOS 写
-  // LaunchAgent plist 权限不够 都是真实可能。issue #194。
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!isTauri) {
-      setLoaded(true);
-      return;
-    }
-    let cancelled = false;
-    autostartIsEnabled()
-      .then((v: boolean) => {
-        if (!cancelled) {
-          setEnabled(v);
-          setLoaded(true);
-        }
-      })
-      .catch((err: unknown) => {
-        console.error('[autostart] isEnabled failed', err);
-        if (!cancelled) setLoaded(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const onToggle = async (next: boolean) => {
-    setEnabled(next);
-    setError(null);
-    try {
-      if (!isTauri) return;
-      if (next) await autostartEnable();
-      else await autostartDisable();
-    } catch (err) {
-      console.error('[autostart] toggle failed', err);
-      setEnabled(!next);
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  return (
-    <SettingRow
-      label={t('settings.recording.startupAtBoot')}
-      desc={t('settings.recording.startupAtBootDesc')}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        {loaded ? <Toggle on={enabled} onToggle={onToggle} /> : null}
-        {error && (
-          <div style={{ fontSize: 11, color: 'var(--ol-err)', marginTop: 4, lineHeight: 1.5 }}>
-            {t('settings.recording.startupAtBootError', { message: error })}
-          </div>
-        )}
-      </div>
-    </SettingRow>
   );
 }
 
@@ -982,10 +901,6 @@ export function RecordingSection({ onSetupListener }: { onSetupListener?: () => 
     if (Number.isNaN(parsed)) return;
     void savePrefs({ ...prefs, polishContextWindowMinutes: clamp(parsed, 0, 60) });
   };
-  const onStartMinimizedChange = (startMinimized: boolean) =>
-    savePrefs({ ...prefs, startMinimized });
-  const onAutoUpdateCheckChange = (autoUpdateCheck: boolean) =>
-    savePrefs({ ...prefs, autoUpdateCheck });
   // 历史条数 200 是当前 HISTORY_CAP（persistence.rs:32），下限 5 是避免用户填 0 导致
   // 写一条就立刻被清光；空字符串视为不限制，落回 null → 后端走 200 默认。
   const onHistoryMaxEntriesChange = (raw: string) => {
@@ -1259,28 +1174,6 @@ export function RecordingSection({ onSetupListener }: { onSetupListener?: () => 
           style={{ ...inputStyle, width: 80, textAlign: 'right' }}
         />
       </SettingRow>
-    </Collapsible>
-
-    {/* ─── 启动（折叠） ──────────────────────────────────────────── */}
-    <Collapsible title={t('settings.recording.startupGroupTitle')}>
-      <AutostartRow />
-      <SettingRow
-        label={t('settings.recording.startMinimizedLabel')}
-        desc={t('settings.recording.startMinimizedDesc')}
-      >
-        <Toggle on={prefs.startMinimized} onToggle={onStartMinimizedChange} />
-      </SettingRow>
-      <SettingRow
-        label={t('settings.recording.autoUpdateCheckLabel')}
-        desc={t('settings.recording.autoUpdateCheckDesc')}
-      >
-        <Toggle on={prefs.autoUpdateCheck} onToggle={onAutoUpdateCheckChange} />
-      </SettingRow>
-      {capability.statusHint && (
-        <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--ol-ink-4)', lineHeight: 1.5 }}>
-          {t(`settingsFeedback.${capability.adapter}`, { defaultValue: capability.statusHint })}
-        </div>
-      )}
     </Collapsible>
 
     </>

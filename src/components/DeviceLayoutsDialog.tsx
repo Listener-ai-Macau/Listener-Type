@@ -226,7 +226,7 @@ export function DeviceLayoutsDialog({ initialProfile, initialKnob, initialPracti
         <div ref={actionDetails} className="ol-device-layout-action-details">
         {mapping.action === 'switchStyle' && <p role="note" className="ol-device-layout-hint">{t('keyActionHelp.switchStyle')}</p>}
         {mapping.action === 'pasteTemplate' && <label>{t('deviceLayouts.template')}<textarea rows={3} maxLength={2000} aria-label={t('deviceLayouts.template')} value={mapping.pasteTemplate} onChange={event => edit({...mapping,pasteTemplate:event.target.value})} /></label>}
-        {mapping.action === 'openApp' && <label>{t('deviceLayouts.page')}<select aria-label={t('deviceLayouts.page')} value={mapping.appPage === 'settingsAdvanced' ? 'settingsProviders' : mapping.appPage} onChange={event => edit({...mapping,appPage:event.target.value as DeviceCustomKeyMapping['appPage']})}>
+        {mapping.action === 'openApp' && <label>{t('deviceLayouts.page')}<select aria-label={t('deviceLayouts.page')} value={mapping.appPage} onChange={event => edit({...mapping,appPage:event.target.value as DeviceCustomKeyMapping['appPage']})}>
           {layoutAppPages.map(page => <option value={page} key={page}>{t(`settings.deviceKeys.appPages.${page}`)}</option>)}
         </select></label>}
         {mapping.action === 'openExternalApp' && <label>{t('deviceLayouts.applicationPath')}<input aria-label={t('deviceLayouts.applicationPath')} maxLength={512} value={mapping.externalAppPath} onChange={event => edit({...mapping,externalAppPath:event.target.value})} /></label>}

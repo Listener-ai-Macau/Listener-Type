@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../components/Icon';
-import { ProviderSettingsDialog } from '../components/ProviderSettingsDialog';
 import { detectOS } from '../components/WindowChrome';
 import { summarizeListenerDeviceHealth } from '../lib/deviceHealth';
 import { buildBleRecoveryUi } from '../lib/bleRecoveryUi';
@@ -38,6 +37,7 @@ interface OverviewProps {
   showFirstUseGuide?: boolean;
   onDismissOverview?: () => void;
   onOpenRecordingSettings?: () => void;
+  onOpenProviders: (purpose: 'speech' | 'text' | 'local') => void;
   onStartDemoMode?: () => void;
   onOpenStyles?: () => void;
   onOpenLocalTranslation?: () => void;
@@ -71,14 +71,13 @@ const LLM_NAME_KEY_BY_ID: Record<string, string> = {
   custom: 'custom',
 };
 
-export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenRecordingSettings, onStartDemoMode, onOpenStyles, onOpenLocalTranslation, onOpenAudioFile, onOpenSavedDrafts }: OverviewProps) {
+export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenRecordingSettings, onOpenProviders, onStartDemoMode, onOpenStyles, onOpenLocalTranslation, onOpenAudioFile, onOpenSavedDrafts }: OverviewProps) {
   const { t } = useTranslation();
   const [layoutsOpen, setLayoutsOpen] = useState<'configure' | 'practice' | 'phrases' | null>(null);
   const [history, setHistory] = useState<DictationSession[]>([]);
   const [historyError, setHistoryError] = useState(false);
   const [credsError, setCredsError] = useState(false);
   const [credsLoaded, setCredsLoaded] = useState(false);
-  const [serviceSettings, setServiceSettings] = useState<'speech' | 'text' | 'local' | null>(null);
   const [bleRuntimeStatus, setBleRuntimeStatus] = useState<EmbeddedBleRuntimeStatus | null>(null);
   const [embeddedBleProbeStatus, setEmbeddedBleProbeStatus] = useState<EmbeddedBleProbeStatus>('idle');
   const [embeddedBleProbeMessage, setEmbeddedBleProbeMessage] = useState('');
@@ -335,10 +334,10 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenRe
         </ol>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           {credsLoaded && !credsError && !creds.asrConfigured && (
-            <Btn size="sm" variant="blue" icon="settings" onClick={() => setServiceSettings('speech')}>{t('overview.firstDictationSetup')}</Btn>
+            <Btn size="sm" variant="blue" icon="settings" onClick={() => onOpenProviders('speech')}>{t('overview.firstDictationSetup')}</Btn>
           )}
           {credsLoaded && !credsError && !creds.asrConfigured && detectOS() === 'win' && (
-            <Btn size="sm" variant="ghost" icon="bolt" onClick={() => setServiceSettings('local')}>{t('overview.quickStartLocal')}</Btn>
+            <Btn size="sm" variant="ghost" icon="bolt" onClick={() => onOpenProviders('local')}>{t('overview.quickStartLocal')}</Btn>
           )}
           {onOpenRecordingSettings && (
             <Btn size="sm" variant="ghost" icon="mic" onClick={onOpenRecordingSettings}>{t('overview.firstDictationInput')}</Btn>
@@ -388,9 +387,7 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenRe
           name={asrProviderName}
           subname={isWindowsLocalAsrModel(asrProviderId) ? undefined : asrProviderId}
           status={credsError ? 'error' : !credsLoaded ? 'loading' : creds.asrConfigured ? 'configured' : 'notConfigured'}
-          onOpenSettings={() => setServiceSettings(
-            isWindowsLocalAsrModel(asrProviderId) || asrProviderId === 'local-qwen3' ? 'local' : 'speech',
-          )}
+          onOpenSettings={() => onOpenProviders('speech')}
         />
         <ProviderCard
           kind={t('overview.llmKind')}
@@ -398,18 +395,9 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenRe
           name={llmProviderName}
           subname={llmProviderId}
           status={credsError ? 'error' : !credsLoaded ? 'loading' : creds.llmConfigured ? 'configured' : 'notConfigured'}
-          onOpenSettings={() => setServiceSettings('text')}
+          onOpenSettings={() => onOpenProviders('text')}
         />
       </div>
-
-      {serviceSettings && (
-        <ProviderSettingsDialog
-          kind={serviceSettings === 'text' ? 'text' : 'speech'}
-          startWithLocalAsr={serviceSettings === 'local'}
-          overview
-          onClose={() => setServiceSettings(null)}
-        />
-      )}
 
       <div data-overview-device-status style={{ marginBottom: 18 }}>
         <EmbeddedBleStatusPanel
@@ -435,9 +423,9 @@ export function Overview({ showFirstUseGuide = true, onDismissOverview, onOpenRe
         <QuickStartCard
           asrConfigured={creds.asrConfigured}
           llmConfigured={creds.llmConfigured}
-          onConfigure={() => setServiceSettings(creds.asrConfigured ? 'text' : 'speech')}
+          onConfigure={() => onOpenProviders(creds.asrConfigured ? 'text' : 'speech')}
           onStartDemo={onStartDemoMode}
-          onUseLocal={() => setServiceSettings('local')}
+          onUseLocal={() => onOpenProviders('local')}
           onTestRecord={startDictation}
         />
       )}
