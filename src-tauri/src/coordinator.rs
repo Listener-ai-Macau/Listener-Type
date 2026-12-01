@@ -484,6 +484,7 @@ struct Inner {
     /// end_session 在调 polish/translate 前读这个 flag + translation_target_language
     /// 决定走哪条管线。详见 issue #4。
     translation_modifier_seen: AtomicBool,
+    voice_translation_warmup: Mutex<Option<SessionResource<crate::local_translation::VoiceWarmup>>>,
     /// 划词语音问答（issue #118）：与 dictation hotkey 平行的全局快捷键
     /// 监听器（global-hotkey crate）。`None` 表示功能关闭或还没成功安装。
     qa_hotkey: Mutex<Option<QaHotkeyMonitor>>,
@@ -1209,6 +1210,7 @@ impl Coordinator {
                     device_key_hotkeys: std::array::from_fn(|_| Mutex::new(None)),
                     device_key_last_dispatch_at: Mutex::new(HashMap::new()),
                     translation_modifier_seen: AtomicBool::new(false),
+                    voice_translation_warmup: Mutex::new(None),
                     qa_hotkey: Mutex::new(None),
                     qa_state: Mutex::new(QaSessionState::default()),
                     capsule_layout: Mutex::new(None),
@@ -1309,6 +1311,7 @@ impl Coordinator {
                 device_key_hotkeys: std::array::from_fn(|_| Mutex::new(None)),
                 device_key_last_dispatch_at: Mutex::new(HashMap::new()),
                 translation_modifier_seen: AtomicBool::new(false),
+                voice_translation_warmup: Mutex::new(None),
                 qa_hotkey: Mutex::new(None),
                 qa_state: Mutex::new(QaSessionState::default()),
                 capsule_layout: Mutex::new(None),
@@ -4056,17 +4059,72 @@ async fn polish_text(
     Ok(result?)
 }
 
+fn start_voice_translation_warmup(inner: &Arc<Inner>, session_id: SessionId) {
+    let state = inner.state.lock();
+    if state.session_id != session_id || state.cancelled
+        || state.voice_action != crate::voice_command::VoiceAction::Dictation
+        || !matches!(state.phase, SessionPhase::Starting | SessionPhase::Listening)
+        || !inner.translation_modifier_seen.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    let mut slot = inner.voice_translation_warmup.lock();
+    if slot.as_ref().is_some_and(|resource| resource.session_id == session_id) {
+        return;
+    }
+    // A replacement recording cannot inherit the old process or its request.
+    drop(slot.take());
+    let Some(warmup) = crate::local_translation::VoiceWarmup::start(&inner.prefs.get()) else { return };
+    let cancel = warmup.cancel_flag();
+    *slot = Some(SessionResource::new(session_id, warmup));
+    drop(slot);
+    drop(state);
+    let owner = Arc::downgrade(inner);
+    tauri::async_runtime::spawn(async move {
+        while !cancel.load(Ordering::Acquire) {
+            let active = owner.upgrade().is_some_and(|inner| {
+                let state = inner.state.lock();
+                !inner.shutdown.load(Ordering::Acquire) && state.session_id == session_id
+                    && !state.cancelled
+                    && matches!(state.phase, SessionPhase::Starting | SessionPhase::Listening | SessionPhase::Processing)
+            });
+            if !active {
+                cancel.store(true, Ordering::Release);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+    });
+}
+
 /// Dispatch only the user's chosen translation engine. Offline failure retains
 /// the original text and never consults a cloud provider or credential vault.
 pub(crate) async fn translate_voice_or_passthrough(
     raw: &RawTranscript,
     prefs: &UserPreferences,
     front_app: Option<&str>,
+    warmup: Option<crate::local_translation::VoiceWarmup>,
 ) -> (String, Option<String>) {
     if prefs.translation_engine == crate::types::TranslationEngine::Cloud {
+        drop(warmup);
         return translate_or_passthrough(raw, &prefs.translation_target_language,
             &prefs.working_languages, prefs.chinese_script_preference,
             prefs.output_language_preference, prefs.llm_thinking_enabled, front_app).await;
+    }
+    if let Some(warmup) = warmup {
+        if warmup.matches(prefs) {
+            let started = Instant::now();
+            match warmup.finish(raw.text.clone()).await {
+                Ok(text) => {
+                    log::info!("[local-translation] voice ready after final text final_wait_ms={}", started.elapsed().as_millis());
+                    return (text, None);
+                }
+                Err(error) if error == "local_translation_warmup_expired" => {}
+                Err(error) => return (raw.text.clone(), Some(error)),
+            }
+        } else {
+            warmup.retire().await;
+        }
     }
     match crate::local_translation::translate_with_quality(
         raw.text.clone(), prefs.translation_source_language.clone(),

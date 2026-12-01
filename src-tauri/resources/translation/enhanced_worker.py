@@ -76,18 +76,23 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _translate_enhanced(request):
+def _translate_enhanced(request, read_final_text=None):
     if os.name != 'nt':
         raise ValueError('local_translation_platform_unavailable')
-    text, source, target = request['text'], request['source'], request['target']
-    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
-        raise ValueError('local_translation_invalid_text')
+    source, target = request['source'], request['target']
+    text = request.get('text')
+    if read_final_text is None:
+        _validate_text(text)
     target_language = request.get('target_language')
     if not isinstance(target_language, str) or not target_language:
         raise ValueError('local_translation_unsupported_pair')
     runtime, model = Path(request['runtime']), Path(request['model'])
     if not (runtime / 'llama-server.exe').is_file() or not model.is_file() or (runtime / 'ggml-vulkan.dll').exists():
         raise ValueError('local_translation_not_ready')
+    if _available_memory() < _RESERVE:
+        raise ValueError('local_translation_memory_low')
+    requested_threads = request.get('threads', 2)
+    threads = str(requested_threads if requested_threads in (1, 2, 4) else 2)
     with socket.socket() as reservation:
         reservation.bind(('127.0.0.1', 0))
         port = reservation.getsockname()[1]
@@ -95,12 +100,12 @@ def _translate_enhanced(request):
     environment = {name: value for name, value in os.environ.items() if name.upper() in {
         'SYSTEMROOT', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA',
         'LOCALAPPDATA', 'SYSTEMDRIVE', 'PROGRAMDATA', 'COMSPEC'}}
-    environment.update(LLAMA_API_KEY=key, OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2')
+    environment.update(LLAMA_API_KEY=key, OMP_NUM_THREADS=threads, OPENBLAS_NUM_THREADS=threads)
     command = [str(runtime / 'llama-server.exe'), '--model', os.path.relpath(model, runtime),
                '--host', '127.0.0.1', '--port', str(port), '--alias', alias,
                '--device', 'none', '--gpu-layers', '0', '--ctx-size', str(_CONTEXT),
                '--parallel', '1', '--fit', 'off', '--predict', str(_OUTPUT),
-               '--threads', '2', '--threads-batch', '2', '--batch-size', '64',
+               '--threads', threads, '--threads-batch', threads, '--batch-size', '64',
                '--ubatch-size', '64', '--no-repack', '--cache-ram', '0',
                '--no-context-shift', '--no-ui', '--no-warmup', '--load-mode', 'mmap',
                '--no-op-offload', '--no-kv-offload', '--log-disable']
@@ -155,6 +160,9 @@ def _translate_enhanced(request):
             time.sleep(.1)
         if not any(value['id'] == alias for value in call('/v1/models')['data']):
             raise ValueError('local_translation_runtime_failed')
+        if read_final_text is not None:
+            text = read_final_text()
+            _validate_text(text)
         outputs, cache, restored = [], {}, 0
         for value, count in translation_units(text, translation_sentences):
             if not value.strip():
@@ -198,12 +206,26 @@ def _translate_enhanced(request):
         monitor.join(timeout=2)
 
 
-def enhanced_main():
+def _validate_text(text):
+    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+        raise ValueError('local_translation_invalid_text')
+
+
+def _read_final_text():
+    raw = sys.stdin.buffer.readline(24001)
+    if not raw:
+        raise ValueError('local_translation_cancelled')
+    if len(raw) > 24000:
+        raise ValueError('local_translation_invalid_text')
+    return json.loads(raw.decode('utf8'))
+
+
+def enhanced_main(deferred=False):
     try:
-        raw = sys.stdin.buffer.read(24001)
+        raw = sys.stdin.buffer.readline(24001) if deferred else sys.stdin.buffer.read(24001)
         if len(raw) > 24000:
             raise ValueError('local_translation_invalid_text')
-        result = _translate_enhanced(json.loads(raw.decode('utf8')))
+        result = _translate_enhanced(json.loads(raw.decode('utf8')), _read_final_text if deferred else None)
         sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode('utf8'))
         sys.stdout.buffer.flush()
     except Exception as error:

@@ -302,6 +302,9 @@ async fn begin_microphone_session(inner: &Arc<Inner>, translation: bool, wake_to
         }
         session_id
     };
+    if translation {
+        super::start_voice_translation_warmup(inner, current_session_id);
+    }
     clear_embedded_audio_stats(inner);
     clear_embedded_audio_final_result(inner);
     begin_embedded_audio_preview_session(inner, current_session_id);

@@ -1,6 +1,6 @@
 //! Request-owned workers. Closing a request cancels only its process tree.
 use super::*;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 static ACTIVE: parking_lot::Mutex<Option<(String, Arc<AtomicBool>)>> = parking_lot::Mutex::new(None);
 
@@ -77,8 +77,55 @@ impl Worker {
 }
 
 pub(super) fn run(runtime: &Path, script: &str, request: serde_json::Value, timeout: Duration, owner: &Request) -> Result<String, String> {
+    let body = serde_json::to_vec(&request).map_err(|_| "local_translation_runtime_failed")?;
+    run_worker(runtime, script, WorkerInput::Complete(body), timeout, owner)
+}
+
+pub(super) fn run_for_voice(
+    runtime: &Path,
+    script: &str,
+    header: serde_json::Value,
+    final_text: mpsc::Receiver<String>,
+    owner: &Request,
+) -> Result<String, String> {
+    let header = serde_json::to_vec(&header).map_err(|_| "local_translation_runtime_failed")?;
+    run_worker(runtime, script, WorkerInput::Voice { header, final_text }, Duration::from_secs(240), owner)
+}
+
+enum WorkerInput {
+    Complete(Vec<u8>),
+    Voice { header: Vec<u8>, final_text: mpsc::Receiver<String> },
+}
+
+impl WorkerInput {
+    fn write(self, mut stdin: std::process::ChildStdin, abandoned: &AtomicBool) -> Result<(), &'static str> {
+        let pipe_error = |_| "local_translation_runtime_failed";
+        match self {
+            Self::Complete(body) => stdin.write_all(&body).map_err(pipe_error),
+            Self::Voice { header, final_text } => {
+                stdin.write_all(&header).map_err(pipe_error)?;
+                stdin.write_all(b"\n").map_err(pipe_error)?;
+                let expires = Instant::now() + Duration::from_secs(60);
+                let text = loop {
+                    if abandoned.load(Ordering::Acquire) { return Err("local_translation_cancelled"); }
+                    match final_text.recv_timeout(Duration::from_millis(20)) {
+                        Ok(text) => break text,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return Err("local_translation_cancelled"),
+                        Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= expires =>
+                            return Err("local_translation_warmup_expired"),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                };
+                let body = serde_json::to_vec(&text).map_err(|_| "local_translation_runtime_failed")?;
+                stdin.write_all(&body).map_err(pipe_error)?;
+                stdin.write_all(b"\n").map_err(pipe_error)
+            }
+        }
+    }
+}
+
+fn run_worker(runtime: &Path, script: &str, request: WorkerInput, timeout: Duration, owner: &Request) -> Result<String, String> {
     owner.check()?;
-    let request = serde_json::to_vec(&request).map_err(|_| "local_translation_runtime_failed")?;
     let mut command = Command::new(runtime.join("python.exe"));
     command.env_clear();
     for key in ["SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE", "PROGRAMDATA", "COMSPEC"] {
@@ -91,9 +138,11 @@ pub(super) fn run(runtime: &Path, script: &str, request: serde_json::Value, time
     let mut worker = Worker::own(command.spawn().map_err(|_| "local_translation_runtime_failed")?)?;
     let stdout = worker.child.stdout.take().ok_or("local_translation_runtime_failed")?;
     let output = std::thread::spawn(move || { let mut bytes = Vec::new(); stdout.take(64_001).read_to_end(&mut bytes).map(|_| bytes) });
-    let mut stdin = worker.child.stdin.take().ok_or("local_translation_runtime_failed")?;
-    // A stalled child must not make a pipe write bypass Cancel or the deadline.
-    let input = std::thread::spawn(move || stdin.write_all(&request));
+    let stdin = worker.child.stdin.take().ok_or("local_translation_runtime_failed")?;
+    // Pipe I/O cannot block the thread supervising cancellation or expiry.
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let input_abandoned = Arc::clone(&abandoned);
+    let input = std::thread::spawn(move || request.write(stdin, &input_abandoned));
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Err(error) = owner.check() { break Err(error); }
@@ -105,11 +154,12 @@ pub(super) fn run(runtime: &Path, script: &str, request: serde_json::Value, time
         }
     };
     // Kill descendants even when Python unexpectedly exits before its finally.
+    abandoned.store(true, Ordering::Release);
     drop(worker);
     let written = input.join().map_err(|_| "local_translation_runtime_failed")?;
     let bytes = output.join().map_err(|_| "local_translation_runtime_failed")?.map_err(|_| "local_translation_runtime_failed")?;
     let status = status?;
-    written.map_err(|_| "local_translation_runtime_failed")?;
+    if written == Err("local_translation_warmup_expired") { return Err("local_translation_warmup_expired".into()); }
     if bytes.len() > 64_000 { return Err("local_translation_output_limit".into()); }
     let result: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "local_translation_runtime_failed")?;
     if let Some(error) = result["error"].as_str() {
@@ -121,6 +171,7 @@ pub(super) fn run(runtime: &Path, script: &str, request: serde_json::Value, time
             _ => "local_translation_runtime_failed",
         }.into());
     }
+    written?;
     if !status.success() { return Err("local_translation_runtime_failed".into()); }
     result["text"].as_str().filter(|text| !text.trim().is_empty()).map(str::to_owned)
         .ok_or_else(|| "local_translation_empty_output".into())
@@ -140,6 +191,51 @@ mod tests {
         cancel(&old_id);
         next.check().unwrap();
         assert_eq!(Request::reserve(None).err().unwrap(), "local_translation_busy");
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires an explicitly supplied verified embedded Python runtime; no model, download or daily data"]
+    fn actual_worker_voice_warmup_receives_the_header_before_final_text() {
+        let _serial = TEST_SERIAL.lock();
+        let runtime = PathBuf::from(std::env::var_os("LISTENER_TRANSLATION_PYTHON_RUNTIME").unwrap());
+        let stage = Stage::new(&std::env::temp_dir()).unwrap();
+        let marker = stage.path.join("ready");
+        let script = r#"import json,sys
+from pathlib import Path
+h=json.loads(sys.stdin.readline())
+Path(h["marker"]).write_text("ready")
+body=json.loads(sys.stdin.readline())
+print(json.dumps({"text":body}))
+"#;
+        for cancel in [false, true] {
+            let _ = fs::remove_file(&marker);
+            let owner = Request::reserve(None).unwrap();
+            let flag = owner.cancel.clone();
+            let (text, final_text) = mpsc::channel();
+            let ready = marker.clone();
+            let send = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while !ready.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(ready.is_file(), "worker must accept its header before final text is sent");
+                if cancel {
+                    flag.store(true, Ordering::Release);
+                    // Keep stdin's source alive so the native supervisor has to cancel it.
+                    std::thread::sleep(Duration::from_millis(180));
+                } else {
+                    text.send("The whole first and last sentence.".into()).unwrap();
+                }
+            });
+            let reply = run_for_voice(&runtime, script, serde_json::json!({"marker":marker}), final_text, &owner);
+            send.join().unwrap();
+            if cancel {
+                assert_eq!(reply.unwrap_err(), "local_translation_cancelled");
+            } else {
+                assert_eq!(reply.unwrap(), "The whole first and last sentence.");
+            }
+        }
     }
 
     #[test]

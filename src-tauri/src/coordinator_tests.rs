@@ -6521,12 +6521,12 @@ async fn translation_local_unprepared_voice_retains_source_without_cloud_fallbac
         ..Default::default()
     };
     let raw = RawTranscript { text: "不要发送邮件，只保存草稿。".into(), duration_ms: 2500 };
-    let (text, error) = translate_voice_or_passthrough(&raw, &prefs, None).await;
+    let (text, error) = translate_voice_or_passthrough(&raw, &prefs, None, None).await;
     assert_eq!(text, raw.text);
     assert_eq!(error.as_deref(), Some("local_translation_not_ready"));
     let mut unsupported = prefs;
     unsupported.translation_target_language = "日本語".into();
-    let (text, error) = translate_voice_or_passthrough(&raw, &unsupported, None).await;
+    let (text, error) = translate_voice_or_passthrough(&raw, &unsupported, None, None).await;
     assert_eq!(text, raw.text);
     assert_eq!(error.as_deref(), Some("local_translation_unsupported_pair"));
 }

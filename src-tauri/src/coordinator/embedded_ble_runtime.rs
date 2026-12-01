@@ -1717,10 +1717,11 @@ fn now_rfc3339() -> String {
 fn mark_translation_modifier_seen(inner: &Arc<Inner>) {
     let state = inner.state.lock();
     let phase = state.phase;
+    let session_id = state.session_id;
     if matches!(phase, SessionPhase::Starting | SessionPhase::Listening) {
-        inner
-            .translation_modifier_seen
-            .store(true, Ordering::SeqCst);
+        inner.translation_modifier_seen.store(true, Ordering::SeqCst);
+        drop(state);
+        start_voice_translation_warmup(inner, session_id);
         log::info!("[coord] translation modifier seen during {phase:?}");
     }
 }

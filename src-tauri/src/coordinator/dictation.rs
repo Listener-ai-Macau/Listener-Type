@@ -3125,6 +3125,9 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
             return Ok(());
         }
     };
+    let voice_translation_warmup = super::resources::take_session_resource(
+        &mut inner.voice_translation_warmup.lock(), current_session_id,
+    );
     let _source_integrity_ledger_cleanup = EmbeddedSourceIntegrityLedgerCleanup {
         inner: Arc::clone(inner),
         session_id: current_session_id,
@@ -4157,6 +4160,7 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     // submission attempt to its later history/final-result closeout.
     let delivery_id = Uuid::new_v4().to_string();
 
+    let voice_translation_warmup = voice_translation_warmup.filter(|_| translation_active);
     let prepared_delivery = if translation_active {
         log::info!(
             "[coord] translation mode → target=\u{300C}{}\u{300D} working={:?} front_app={:?}",
@@ -4165,7 +4169,7 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
             front_app
         );
         let (p, e) = translate_voice_or_passthrough(
-            &raw, &prefs, front_app.as_deref(),
+            &raw, &prefs, front_app.as_deref(), voice_translation_warmup,
         )
         .await;
         PreparedDeliveryText {

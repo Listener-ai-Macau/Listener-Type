@@ -148,6 +148,7 @@ pub(super) fn cancel_active_asr(asr: ActiveAsr) {
 }
 
 pub(super) fn cancel_asr_for_session(inner: &Arc<Inner>, session_id: SessionId) {
+    take_session_resource(&mut inner.voice_translation_warmup.lock(), session_id);
     if let Some(asr) = take_asr_for_session(inner, session_id) {
         cancel_active_asr(asr);
     }

@@ -162,17 +162,55 @@ fn download_model(asset: &Asset, path: &Path) -> Result<(), String> {
 }
 
 pub(super) fn translate(root: &Path, source: &str, target: &str, text: &str, owner: &supervised::Request) -> Result<String, String> {
+    run(root, source, target, Input::Complete(text), owner)
+}
+
+pub(super) fn prepare_voice(
+    root: &Path,
+    source: &str,
+    target: &str,
+    final_text: std::sync::mpsc::Receiver<String>,
+    owner: &supervised::Request,
+) -> Result<String, String> {
+    run(root, source, target, Input::Voice(final_text), owner)
+}
+
+enum Input<'a> {
+    Complete(&'a str),
+    Voice(std::sync::mpsc::Receiver<String>),
+}
+
+fn run(root: &Path, source: &str, target: &str, input: Input<'_>, owner: &supervised::Request) -> Result<String, String> {
     let assets = assets();
     let target_language = assets.target_language(source, target)
         .ok_or("local_translation_unsupported_pair")?;
     for id in [RUNTIME, &assets.runtime.id, &assets.model.id] {
-        owner.check()?;
-        if !manifest_ready(&root.join(id), true) { return Err("local_translation_not_ready".into()); }
+        verify_inference_assets(&root.join(id), owner)?;
     }
-    let script = format!("__name__='listener_translation_worker'\n{WORKER}\n{}\n{}\n{}\n{}\n{}\nenhanced_main()\n",
-        include_str!("../../resources/translation/date_fidelity.py"), include_str!("../../resources/translation/result_fidelity.py"), include_str!("../../resources/translation/signed_number_fidelity.py"), include_str!("../../resources/translation/currency_fidelity.py"), include_str!("../../resources/translation/enhanced_worker.py"));
-    supervised::run(&root.join(RUNTIME), &script, serde_json::json!({"text": text, "source": source, "target": target, "target_language": target_language,
-        "runtime": root.join(&assets.runtime.id), "model": root.join(&assets.model.id).join(MODEL_FILE)}), Duration::from_secs(180), owner)
+    let logical_cpus = std::thread::available_parallelism().map_or(2, usize::from);
+    let threads = match logical_cpus {
+        1 => 1,
+        2..=7 => 2,
+        _ => 4,
+    };
+    let entry = match &input {
+        Input::Complete(_) => "enhanced_main()",
+        Input::Voice(_) => "enhanced_main(deferred=True)",
+    };
+    let script = format!("__name__='listener_translation_worker'\n{WORKER}\n{}\n{}\n{}\n{}\n{}\n{entry}\n",
+        include_str!("../../resources/translation/date_fidelity.py"), include_str!("../../resources/translation/result_fidelity.py"),
+        include_str!("../../resources/translation/signed_number_fidelity.py"), include_str!("../../resources/translation/currency_fidelity.py"),
+        include_str!("../../resources/translation/enhanced_worker.py"));
+    let mut parameters = serde_json::json!({"source": source, "target": target, "target_language": target_language, "threads": threads,
+        "runtime": root.join(&assets.runtime.id), "model": root.join(&assets.model.id).join(MODEL_FILE)});
+    let runtime = root.join(RUNTIME);
+    match input {
+        Input::Complete(text) => {
+            parameters["text"] = serde_json::Value::String(text.to_owned());
+            supervised::run(&runtime, &script, parameters, Duration::from_secs(180), owner)
+        }
+        Input::Voice(final_text) => supervised::run_for_voice(&runtime, &script, parameters, final_text, owner),
+    }
 }
 
 #[cfg(test)]

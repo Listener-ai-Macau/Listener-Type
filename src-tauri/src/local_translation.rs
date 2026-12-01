@@ -91,21 +91,38 @@ fn relative(name: &str) -> Result<&Path, String> {
 }
 
 fn manifest_ready(dir: &Path, hash: bool) -> bool {
+    manifest_files_match(dir, |path, digest| !hash || file_hash(path).is_ok_and(|actual| actual == digest))
+}
+
+fn manifest_files_match(dir: &Path, matches: impl Fn(&Path, &str) -> bool) -> bool {
     let Ok(bytes) = fs::read(dir.join("verified.json")) else { return false };
     let Ok(files) = serde_json::from_slice::<Vec<VerifiedFile>>(&bytes) else { return false };
     !files.is_empty() && files.iter().all(|item| {
         let Ok(path) = relative(&item.path) else { return false };
         let path = dir.join(path);
         if !path.metadata().is_ok_and(|m| m.is_file() && m.len() == item.bytes) { return false; }
-        !hash || file_hash(&path).is_ok_and(|digest| digest == item.sha256)
+        matches(&path, &item.sha256)
     })
 }
 
+fn verify_inference_assets(dir: &Path, owner: &supervised::Request) -> Result<(), String> {
+    let ready = manifest_files_match(dir, |path, digest| {
+        file_hash_with(path, || owner.check()).is_ok_and(|actual| actual == digest)
+    });
+    owner.check()?;
+    if ready { Ok(()) } else { Err("local_translation_not_ready".into()) }
+}
+
 fn file_hash(path: &Path) -> Result<String, String> {
+    file_hash_with(path, || Ok(()))
+}
+
+fn file_hash_with(path: &Path, check: impl Fn() -> Result<(), String>) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        check()?;
         let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
         if n == 0 { break; }
         hash.update(&buffer[..n]);
@@ -406,7 +423,8 @@ fn translate_owned(source: &str, target: &str, text: &str, quality: LocalTransla
     };
     let runtime = root.join(RUNTIME);
     let model = root.join(pair.asset.id);
-    if !manifest_ready(&runtime, true) || !manifest_ready(&model, true) { return Err("local_translation_not_ready".into()); }
+    verify_inference_assets(&runtime, owner)?;
+    verify_inference_assets(&model, owner)?;
     worker_request_owned(&runtime, &model, source, text, Duration::from_secs(45), owner)
 }
 
@@ -442,15 +460,119 @@ pub(crate) async fn translate_with_quality(text: String, source: String, target:
     let _cancel_on_drop = supervised::CancelOnDrop(owner.cancel.clone());
     let output = tauri::async_runtime::spawn_blocking(move || translate_owned(&source, target_code, &text, quality, &owner))
         .await.map_err(|_| "local_translation_runtime_failed".to_owned())??;
-    Ok(if target.trim() == "繁体中文" {
+    Ok(apply_target_script(output, &target))
+}
+
+fn apply_target_script(output: String, target: &str) -> String {
+    if target.trim() == "繁体中文" {
         crate::coordinator::apply_chinese_script_preference(&output, crate::types::ChineseScriptPreference::Traditional)
-    } else { output })
+    } else {
+        output
+    }
+}
+
+/// Loads the enhanced worker for one recording. The transcript is supplied
+/// only at finalization and the same model and validation are used as cold mode.
+pub(crate) struct VoiceWarmup {
+    source: String,
+    target: String,
+    text: std::sync::mpsc::Sender<String>,
+    result: tokio::sync::oneshot::Receiver<Result<String, String>>,
+    cancel: supervised::CancelOnDrop,
+}
+
+impl VoiceWarmup {
+    pub(crate) fn start(prefs: &crate::types::UserPreferences) -> Option<Self> {
+        if !Self::enabled(prefs) { return None; }
+        let source = prefs.translation_source_language.clone();
+        let target = prefs.translation_target_language.clone();
+        let target_code = language_code(&target)?;
+        if !enhanced::supports(&source, target_code) { return None; }
+        let owner = supervised::Request::reserve(None).ok()?;
+        let cancel = owner.cancel.clone();
+        let done = cancel.clone();
+        let (text, receive_text) = std::sync::mpsc::channel();
+        let (send_result, result) = tokio::sync::oneshot::channel();
+        let worker_source = source.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let answer = root().and_then(|root| enhanced::prepare_voice(&root, &worker_source, target_code, receive_text, &owner));
+            drop(owner);
+            done.store(true, Ordering::Release);
+            let _ = send_result.send(answer);
+        });
+        Some(Self { source, target, text, result, cancel: supervised::CancelOnDrop(cancel) })
+    }
+
+    fn enabled(prefs: &crate::types::UserPreferences) -> bool {
+        cfg!(all(target_os = "windows", target_arch = "x86_64"))
+            && prefs.translation_engine == crate::types::TranslationEngine::Local
+            && prefs.local_translation_quality == LocalTranslationQuality::Enhanced
+    }
+
+    pub(crate) fn matches(&self, prefs: &crate::types::UserPreferences) -> bool {
+        Self::enabled(prefs) && self.source == prefs.translation_source_language
+            && self.target == prefs.translation_target_language
+    }
+
+    pub(crate) fn cancel_flag(&self) -> std::sync::Arc<AtomicBool> {
+        self.cancel.0.clone()
+    }
+
+    pub(crate) async fn finish(mut self, text: String) -> Result<String, String> {
+        if text.trim().is_empty() || text.chars().count() > 4000 {
+            return Err("local_translation_invalid_text".into());
+        }
+        // A worker can expire while the user is still talking. Read its actual
+        // error even if the input pipe already closed.
+        let _ = self.text.send(text);
+        let result = (&mut self.result).await.map_err(|_| "local_translation_runtime_failed".to_owned())??;
+        Ok(apply_target_script(result, &self.target))
+    }
+
+    pub(crate) async fn retire(mut self) {
+        self.cancel.0.store(true, Ordering::Release);
+        let _ = (&mut self.result).await;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use super::TEST_SERIAL as FLAGS;
+    #[test]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    fn translation_warmup_matches_only_the_same_offline_route() {
+        use crate::types::{TranslationEngine, UserPreferences};
+        let (text, _receiver) = std::sync::mpsc::channel();
+        let (_sender, result) = tokio::sync::oneshot::channel();
+        let warm = VoiceWarmup {
+            source: "zh".into(),
+            target: "yue".into(),
+            text,
+            result,
+            cancel: supervised::CancelOnDrop(std::sync::Arc::new(AtomicBool::new(false))),
+        };
+        let mut prefs = UserPreferences {
+            translation_engine: TranslationEngine::Local,
+            local_translation_quality: LocalTranslationQuality::Enhanced,
+            translation_source_language: "zh".into(),
+            translation_target_language: "yue".into(),
+            ..UserPreferences::default()
+        };
+        assert!(warm.matches(&prefs));
+        prefs.translation_target_language = "en".into();
+        assert!(!warm.matches(&prefs));
+        prefs.translation_target_language = "yue".into();
+        prefs.translation_source_language = "en".into();
+        assert!(!warm.matches(&prefs));
+        prefs.translation_source_language = "zh".into();
+        prefs.translation_engine = TranslationEngine::Cloud;
+        assert!(!warm.matches(&prefs));
+        prefs.translation_engine = TranslationEngine::Local;
+        prefs.local_translation_quality = LocalTranslationQuality::Standard;
+        assert!(!warm.matches(&prefs));
+    }
+
     #[test]
     fn local_translation_paths_cannot_escape_cache() {
         for path in ["", "../name", "a/../b", "C:/temp", "a\\b", "/abs", "a:stream"] {
@@ -630,7 +752,7 @@ mod tests {
         };
         let raw = crate::asr::RawTranscript { text: "不要发送邮件，只保存草稿。".into(), duration_ms: 2500 };
         let (output, failure) = tokio::runtime::Runtime::new().unwrap().block_on(
-            crate::coordinator::translate_voice_or_passthrough(&raw, &prefs, None));
+            crate::coordinator::translate_voice_or_passthrough(&raw, &prefs, None, None));
         // Move all owned files back before assertions; Stage cleans them even
         // when the actual voice result fails the semantic checks below.
         fs::rename(published_runtime, runtime).unwrap();

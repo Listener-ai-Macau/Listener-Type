@@ -1873,6 +1873,10 @@ async fn request_embedded_ble_recording_start_for_action_with_translation(
         }
     };
 
+    if translation {
+        start_voice_translation_warmup(inner, session_id);
+    }
+
     let terminal_wake_continuation = start == EmbeddedRecordingStart::TerminalWake;
     if terminal_wake_continuation && !dictation::bind_terminal_wake_continuation_session(inner, session_id) {
         transition_pipeline_error_if_session_matches(inner, session_id);
