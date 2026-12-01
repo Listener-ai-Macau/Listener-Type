@@ -16,7 +16,7 @@
 | Capability | Source files | Verification |
 | --- | --- | --- |
 | Main shell and navigation | `src/components/FloatingShell.tsx`, `src/components/WindowChrome.tsx`, `src/pages/*` | `npm run build`, visual smoke |
-| Local voice translation | `src-tauri/src/local_translation.rs`, `src-tauri/src/local_translation/enhanced.rs`, `src-tauri/src/local_translation/supervised.rs`, `src-tauri/resources/translation/enhanced_worker.py`, `src-tauri/src/coordinator.rs` | Verification and worker cancellation tests, pinned model latency comparison |
+| Local voice translation | `src-tauri/src/local_translation.rs`, `src-tauri/src/local_translation/enhanced.rs`, `src-tauri/src/local_translation/supervised.rs`, `src-tauri/resources/translation/enhanced_worker.py`, `src-tauri/src/coordinator.rs` | Stable preview and revised-source rejection, worker framing and cancellation, pinned model latency comparison |
 | Tools and translation guidance | `src/pages/Tools.tsx`, `src/pages/Translation.tsx`, `src/components/FloatingShell.tsx`, `src/pages/Settings.tsx`, `src/pages/settings/DeviceSection.tsx` | `scripts/check-primary-navigation-ui.py`, `scripts/check-translation-guidance-ui.py` |
 | Settings and credentials | `src/pages/Settings.tsx`, `src/components/SettingsModal.tsx`, `src-tauri/src/commands/mod.rs`, `src-tauri/src/persistence.rs` | Settings save/load smoke, credential tests |
 | History | `src/pages/History.tsx`, `src-tauri/src/history.rs`, `src-tauri/src/persistence.rs` | Rust unit tests, retention smoke |

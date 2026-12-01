@@ -471,12 +471,12 @@ fn apply_target_script(output: String, target: &str) -> String {
     }
 }
 
-/// Loads the enhanced worker for one recording. The transcript is supplied
-/// only at finalization and the same model and validation are used as cold mode.
+/// Owns the enhanced translator and its disposable preview for one recording.
 pub(crate) struct VoiceWarmup {
     source: String,
     target: String,
     text: std::sync::mpsc::Sender<String>,
+    preview: supervised::SharedVoicePreview,
     result: tokio::sync::oneshot::Receiver<Result<String, String>>,
     cancel: supervised::CancelOnDrop,
 }
@@ -492,15 +492,18 @@ impl VoiceWarmup {
         let cancel = owner.cancel.clone();
         let done = cancel.clone();
         let (text, receive_text) = std::sync::mpsc::channel();
+        let preview = supervised::SharedVoicePreview::default();
+        let worker_preview = preview.clone();
         let (send_result, result) = tokio::sync::oneshot::channel();
         let worker_source = source.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let answer = root().and_then(|root| enhanced::prepare_voice(&root, &worker_source, target_code, receive_text, &owner));
+            let answer = root().and_then(|root|
+                enhanced::prepare_voice(&root, &worker_source, target_code, receive_text, worker_preview, &owner));
             drop(owner);
             done.store(true, Ordering::Release);
             let _ = send_result.send(answer);
         });
-        Some(Self { source, target, text, result, cancel: supervised::CancelOnDrop(cancel) })
+        Some(Self { source, target, text, preview, result, cancel: supervised::CancelOnDrop(cancel) })
     }
 
     fn enabled(prefs: &crate::types::UserPreferences) -> bool {
@@ -516,6 +519,16 @@ impl VoiceWarmup {
 
     pub(crate) fn cancel_flag(&self) -> std::sync::Arc<AtomicBool> {
         self.cancel.0.clone()
+    }
+
+    pub(crate) fn observe_preview(&self, text: &str) {
+        if !self.cancel.0.load(Ordering::Acquire) {
+            self.preview.lock().observe(text);
+        }
+    }
+
+    pub(crate) fn preview_text(&self) -> Option<String> {
+        self.preview.lock().text().map(|text| apply_target_script(text.to_owned(), &self.target))
     }
 
     pub(crate) async fn finish(mut self, text: String) -> Result<String, String> {
@@ -549,6 +562,7 @@ mod tests {
             source: "zh".into(),
             target: "yue".into(),
             text,
+            preview: supervised::SharedVoicePreview::default(),
             result,
             cancel: supervised::CancelOnDrop(std::sync::Arc::new(AtomicBool::new(false))),
         };

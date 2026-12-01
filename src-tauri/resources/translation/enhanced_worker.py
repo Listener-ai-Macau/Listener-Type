@@ -76,12 +76,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _translate_enhanced(request, read_final_text=None):
+def _translate_enhanced(request, read_voice_message=None):
     if os.name != 'nt':
         raise ValueError('local_translation_platform_unavailable')
     source, target = request['source'], request['target']
     text = request.get('text')
-    if read_final_text is None:
+    if read_voice_message is None:
         _validate_text(text)
     target_language = request.get('target_language')
     if not isinstance(target_language, str) or not target_language:
@@ -160,40 +160,98 @@ def _translate_enhanced(request, read_final_text=None):
             time.sleep(.1)
         if not any(value['id'] == alias for value in call('/v1/models')['data']):
             raise ValueError('local_translation_runtime_failed')
-        if read_final_text is not None:
-            text = read_final_text()
-            _validate_text(text)
-        outputs, cache, restored = [], {}, 0
-        for value, count in translation_units(text, translation_sentences):
+        def translate_unit(value, *, preview=False):
             if not value.strip():
-                outputs.extend([value] * count)
-                continue
-            if value not in cache:
-                model_input = explicit_relative_days(value, source)
-                messages = [{'role': 'user', 'content': f'将以下文本翻译为{target_language}，注意只需要输出翻译后的结果，不要额外解释：\n\n{model_input}'}]
-                prompt = call('/apply-template', {'messages': messages, 'add_generation_prompt': True})['prompt']
-                tokens = call('/tokenize', {'content': prompt, 'add_special': False, 'parse_special': True})['tokens']
-                if len(tokens) + _OUTPUT > _CONTEXT:
-                    raise ValueError('local_translation_context_limit')
-                reply = call('/v1/chat/completions', {'model': alias, 'messages': messages, 'stream': False,
-                             'temperature': .7, 'top_p': .6, 'top_k': 20, 'repeat_penalty': 1.05,
-                             'seed': 42, 'max_tokens': _OUTPUT, 'cache_prompt': False}, timeout=180)
-                choice = reply['choices'][0]
-                message = choice['message']
-                if choice.get('finish_reason') != 'stop':
-                    raise ValueError('local_translation_output_limit')
-                if message.get('reasoning_content') or not (message.get('content') or '').strip():
-                    raise ValueError('local_translation_empty_output')
-                translated, changes = preserve_layout_and_years(value, message['content'], source, target)
-                require_relative_days(value, translated, source, target)
-                require_signed_numbers(value, translated)
-                require_no_invented_dollar(value, translated, source)
-                restored += len(changes)
-                cache[value] = translated
-            outputs.extend([cache[value]] * count)
+                return value, 0
+            model_input = explicit_relative_days(value, source)
+            messages = [{'role': 'user', 'content': f'将以下文本翻译为{target_language}，注意只需要输出翻译后的结果，不要额外解释：\n\n{model_input}'}]
+            prompt = call('/apply-template', {'messages': messages, 'add_generation_prompt': True})['prompt']
+            tokens = call('/tokenize', {'content': prompt, 'add_special': False, 'parse_special': True})['tokens']
+            if len(tokens) + _OUTPUT > _CONTEXT:
+                raise ValueError('local_translation_context_limit')
+            reply = call('/v1/chat/completions', {'model': alias, 'messages': messages, 'stream': False,
+                         'temperature': .7, 'top_p': .6, 'top_k': 20, 'repeat_penalty': 1.05,
+                         'seed': 42, 'max_tokens': _OUTPUT, 'cache_prompt': False}, timeout=12 if preview else 180)
+            choice = reply['choices'][0]
+            message = choice['message']
+            if choice.get('finish_reason') != 'stop':
+                raise ValueError('local_translation_output_limit')
+            if message.get('reasoning_content') or not (message.get('content') or '').strip():
+                raise ValueError('local_translation_empty_output')
+            translated, changes = preserve_layout_and_years(value, message['content'], source, target)
+            require_relative_days(value, translated, source, target)
+            require_signed_numbers(value, translated)
+            require_no_invented_dollar(value, translated, source)
+            return translated, len(changes)
+
+        preview_cache = {}
+        compact_cjk = target in {'zh', 'yue'}
+        if read_voice_message is not None:
+            while True:
+                message = read_voice_message()
+                if 'final' in message:
+                    text = message['final']
+                    _validate_text(text)
+                    break
+                source_preview = message['preview']
+                _validate_text(source_preview)
+                prefix = ''
+                translated = []
+                made_request = False
+                more = False
+                for value in _voice_preview_units(source_preview):
+                    if value not in preview_cache:
+                        # At most one new inference can be ahead of stop.
+                        if len(preview_cache) >= 12:
+                            break
+                        if made_request:
+                            more = True
+                            break
+                        made_request = True
+                        try:
+                            preview_cache[value] = translate_unit(value, preview=True)
+                        except (ValueError, TimeoutError, OSError):
+                            break
+                    prefix += value
+                    translated.append(preview_cache[value][0])
+                try:
+                    preview_text = assemble_translations(translated, max_bytes=36_000, compact_cjk=compact_cjk)
+                except ValueError:
+                    _write_voice_preview('', '', False)
+                else:
+                    _write_voice_preview(prefix, preview_text, more)
+
+        prefix_outputs, prefix_restored = [], 0
+        consumed = 0
+        for value in _voice_preview_units(text) if preview_cache else ():
+            if value not in preview_cache:
+                break
+            translated, changes = preview_cache[value]
+            prefix_outputs.append(translated)
+            prefix_restored += changes
+            consumed += len(value)
+
+        def translate_final(remaining, outputs, restored):
+            reuse_preview = bool(outputs)
+            cache = {}
+            for value, count in translation_units(remaining, translation_sentences):
+                if value not in cache:
+                    cache[value] = translate_unit(value)
+                    restored += cache[value][1]
+                outputs.extend([cache[value][0]] * count)
+            return {'text': assemble_translations(outputs, compact_cjk=compact_cjk and reuse_preview),
+                    'sourceDateYearsRestored': restored}
+
+        try:
+            result = translate_final(text[consumed:], prefix_outputs, prefix_restored)
+        except ValueError:
+            if not consumed or guard_error:
+                raise
+            # A standalone tail can fail fidelity checks without its context.
+            result = translate_final(text, [], 0)
         if guard_error:
             raise ValueError(guard_error[0])
-        return {'text': assemble_translations(outputs), 'sourceDateYearsRestored': restored}
+        return result
     finally:
         stop.set()
         if child.poll() is None:
@@ -211,13 +269,33 @@ def _validate_text(text):
         raise ValueError('local_translation_invalid_text')
 
 
-def _read_final_text():
+def _voice_preview_units(text):
+    # Structured inputs and long sentences keep the full-context path.
+    if '\n' in text or '\r' in text:
+        return
+    units = translation_sentences(text)
+    for unit in units[:-1]:
+        if not 4 <= len(unit.strip()) <= 240 or not any(ch.isalnum() for ch in unit):
+            break
+        yield unit
+
+
+def _write_voice_preview(source, text, more):
+    frame = json.dumps({'source': source, 'preview': text, 'more': more}, ensure_ascii=False)
+    sys.stdout.buffer.write(frame.encode('utf8') + b'\n')
+    sys.stdout.buffer.flush()
+
+
+def _read_voice_message():
     raw = sys.stdin.buffer.readline(24001)
     if not raw:
         raise ValueError('local_translation_cancelled')
     if len(raw) > 24000:
         raise ValueError('local_translation_invalid_text')
-    return json.loads(raw.decode('utf8'))
+    message = json.loads(raw.decode('utf8'))
+    if not isinstance(message, dict) or len(message) != 1 or not message.keys() <= {'preview', 'final'}:
+        raise ValueError('local_translation_invalid_text')
+    return message
 
 
 def enhanced_main(deferred=False):
@@ -225,7 +303,7 @@ def enhanced_main(deferred=False):
         raw = sys.stdin.buffer.readline(24001) if deferred else sys.stdin.buffer.read(24001)
         if len(raw) > 24000:
             raise ValueError('local_translation_invalid_text')
-        result = _translate_enhanced(json.loads(raw.decode('utf8')), _read_final_text if deferred else None)
+        result = _translate_enhanced(json.loads(raw.decode('utf8')), _read_voice_message if deferred else None)
         sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode('utf8'))
         sys.stdout.buffer.flush()
     except Exception as error:

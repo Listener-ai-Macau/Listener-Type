@@ -1,6 +1,68 @@
 //! Request-owned workers. Closing a request cancels only its process tree.
 use super::*;
+use std::io::{BufRead, BufReader};
 use std::sync::{mpsc, Arc};
+
+#[derive(Default)]
+pub(super) struct VoicePreview {
+    previous: String,
+    pending: String,
+    submitted: String,
+    in_flight: bool,
+    displayed: Option<(String, String)>,
+}
+
+impl VoicePreview {
+    pub(super) fn observe(&mut self, source: &str) {
+        if self.displayed.as_ref().is_some_and(|(prefix, _)| !source.starts_with(prefix)) {
+            self.displayed = None;
+        }
+        if source.chars().count() > 4000 {
+            self.pending.clear();
+            self.previous.clear();
+            return;
+        }
+        let common_bytes = self.previous.chars().zip(source.chars())
+            .take_while(|(old, new)| old == new).map(|(_, ch)| ch.len_utf8()).sum();
+        let confirmed = &source[..common_bytes];
+        self.pending.clear();
+        if confirmed.contains(['。', '！', '？', '.', '!', '?']) {
+            self.pending.push_str(confirmed);
+        }
+        self.previous.clear();
+        self.previous.push_str(source);
+    }
+
+    fn next(&mut self) -> Option<String> {
+        if self.in_flight || self.pending.is_empty() || self.pending == self.submitted {
+            return None;
+        }
+        self.in_flight = true;
+        self.submitted.clone_from(&self.pending);
+        Some(std::mem::take(&mut self.pending))
+    }
+
+    fn receive(&mut self, prefix: &str, text: &str, more: bool) {
+        self.in_flight = false;
+        if !text.is_empty() && !prefix.is_empty()
+            && self.submitted.starts_with(prefix) && self.previous.starts_with(prefix)
+        {
+            self.displayed = Some((prefix.to_owned(), text.to_owned()));
+            if more && self.pending.is_empty() && self.previous.starts_with(&self.submitted) {
+                self.pending.clone_from(&self.submitted);
+            }
+            if more {
+                self.submitted.clear();
+            }
+        }
+    }
+
+    pub(super) fn text(&self) -> Option<&str> {
+        self.displayed.as_ref().map(|(_, text)| text.as_str())
+    }
+}
+
+pub(super) type SharedVoicePreview = Arc<parking_lot::Mutex<VoicePreview>>;
 
 static ACTIVE: parking_lot::Mutex<Option<(String, Arc<AtomicBool>)>> = parking_lot::Mutex::new(None);
 
@@ -86,15 +148,16 @@ pub(super) fn run_for_voice(
     script: &str,
     header: serde_json::Value,
     final_text: mpsc::Receiver<String>,
+    preview: SharedVoicePreview,
     owner: &Request,
 ) -> Result<String, String> {
     let header = serde_json::to_vec(&header).map_err(|_| "local_translation_runtime_failed")?;
-    run_worker(runtime, script, WorkerInput::Voice { header, final_text }, Duration::from_secs(240), owner)
+    run_worker(runtime, script, WorkerInput::Voice { header, final_text, preview }, Duration::from_secs(240), owner)
 }
 
 enum WorkerInput {
     Complete(Vec<u8>),
-    Voice { header: Vec<u8>, final_text: mpsc::Receiver<String> },
+    Voice { header: Vec<u8>, final_text: mpsc::Receiver<String>, preview: SharedVoicePreview },
 }
 
 impl WorkerInput {
@@ -102,7 +165,7 @@ impl WorkerInput {
         let pipe_error = |_| "local_translation_runtime_failed";
         match self {
             Self::Complete(body) => stdin.write_all(&body).map_err(pipe_error),
-            Self::Voice { header, final_text } => {
+            Self::Voice { header, final_text, preview } => {
                 stdin.write_all(&header).map_err(pipe_error)?;
                 stdin.write_all(b"\n").map_err(pipe_error)?;
                 let expires = Instant::now() + Duration::from_secs(60);
@@ -113,13 +176,42 @@ impl WorkerInput {
                         Err(mpsc::RecvTimeoutError::Disconnected) => return Err("local_translation_cancelled"),
                         Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= expires =>
                             return Err("local_translation_warmup_expired"),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let candidate = preview.lock().next();
+                            if let Some(candidate) = candidate {
+                                write_voice_message(&mut stdin, "preview", candidate)?;
+                            }
+                        }
                     }
                 };
-                let body = serde_json::to_vec(&text).map_err(|_| "local_translation_runtime_failed")?;
-                stdin.write_all(&body).map_err(pipe_error)?;
-                stdin.write_all(b"\n").map_err(pipe_error)
+                write_voice_message(&mut stdin, "final", text)
             }
+        }
+    }
+}
+
+fn write_voice_message(stdin: &mut impl Write, kind: &str, text: String) -> Result<(), &'static str> {
+    let body = serde_json::to_vec(&serde_json::json!({(kind): text}))
+        .map_err(|_| "local_translation_runtime_failed")?;
+    stdin.write_all(&body).and_then(|_| stdin.write_all(b"\n"))
+        .map_err(|_| "local_translation_runtime_failed")
+}
+
+fn read_voice_output(stdout: impl Read, preview: &SharedVoicePreview) -> std::io::Result<Vec<u8>> {
+    let mut stdout = BufReader::new(stdout);
+    loop {
+        let mut frame = Vec::new();
+        stdout.by_ref().take(64_001).read_until(b'\n', &mut frame)?;
+        if frame.len() > 64_000 {
+            return Ok(frame);
+        }
+        let parsed = serde_json::from_slice::<serde_json::Value>(&frame).ok();
+        if let Some((value, prefix, text)) = parsed.as_ref().and_then(|value|
+            Some((value, value["source"].as_str()?, value["preview"].as_str()?)))
+        {
+            preview.lock().receive(prefix, text, value["more"].as_bool().unwrap_or(false));
+        } else {
+            return Ok(frame);
         }
     }
 }
@@ -131,18 +223,36 @@ fn run_worker(runtime: &Path, script: &str, request: WorkerInput, timeout: Durat
     for key in ["SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE", "PROGRAMDATA", "COMSPEC"] {
         if let Some(value) = std::env::var_os(key) { command.env(key, value); }
     }
-    command.args(["-I", "-S", "-X", "utf8", "-c", script]).current_dir(runtime)
+    // Keep bundled source off the Windows command line. The bootstrap consumes
+    // exactly its byte length before the same pipe carries request frames.
+    command.args(["-I", "-S", "-X", "utf8", "-c",
+        "import sys; exec(compile(sys.stdin.buffer.read(int(sys.argv[1])), '<listener-translation>', 'exec'))"])
+        .arg(script.len().to_string()).current_dir(runtime)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
     let mut worker = Worker::own(command.spawn().map_err(|_| "local_translation_runtime_failed")?)?;
     let stdout = worker.child.stdout.take().ok_or("local_translation_runtime_failed")?;
-    let output = std::thread::spawn(move || { let mut bytes = Vec::new(); stdout.take(64_001).read_to_end(&mut bytes).map(|_| bytes) });
-    let stdin = worker.child.stdin.take().ok_or("local_translation_runtime_failed")?;
+    let preview = match &request {
+        WorkerInput::Complete(_) => None,
+        WorkerInput::Voice { preview, .. } => Some(preview.clone()),
+    };
+    let output = std::thread::spawn(move || {
+        if let Some(preview) = preview {
+            return read_voice_output(stdout, &preview);
+        }
+        let mut bytes = Vec::new();
+        stdout.take(64_001).read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let mut stdin = worker.child.stdin.take().ok_or("local_translation_runtime_failed")?;
     // Pipe I/O cannot block the thread supervising cancellation or expiry.
     let abandoned = Arc::new(AtomicBool::new(false));
     let input_abandoned = Arc::clone(&abandoned);
-    let input = std::thread::spawn(move || request.write(stdin, &input_abandoned));
+    let script = script.as_bytes().to_vec();
+    let input = std::thread::spawn(move || {
+        stdin.write_all(&script).map_err(|_| "local_translation_runtime_failed")?;
+        request.write(stdin, &input_abandoned)
+    });
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Err(error) = owner.check() { break Err(error); }
@@ -194,6 +304,25 @@ mod tests {
     }
 
     #[test]
+    fn voice_preview_rejects_revised_and_unconfirmed_text() {
+        let mut preview = VoicePreview::default();
+        preview.observe("第一句。下一");
+        assert!(preview.next().is_none());
+        preview.observe("第一句。第二句");
+        assert_eq!(preview.next().as_deref(), Some("第一句。"));
+        assert!(preview.next().is_none());
+        preview.observe("改过的第一句。第二句");
+        preview.receive("第一句。", "First sentence.", false);
+        assert_eq!(preview.text(), None);
+        preview.observe("改过的第一句。第二句也在说");
+        assert!(preview.next().is_some());
+        preview.receive("改过的第一句。", "Edited first sentence.", false);
+        assert_eq!(preview.text(), Some("Edited first sentence."));
+        preview.observe("改过的第一句又变了。");
+        assert_eq!(preview.text(), None);
+    }
+
+    #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires an explicitly supplied verified embedded Python runtime; no model, download or daily data"]
     fn actual_worker_voice_warmup_receives_the_header_before_final_text() {
@@ -206,13 +335,19 @@ from pathlib import Path
 h=json.loads(sys.stdin.readline())
 Path(h["marker"]).write_text("ready")
 body=json.loads(sys.stdin.readline())
-print(json.dumps({"text":body}))
+if "preview" in body:
+    print(json.dumps({"source": "First sentence.", "preview": "Preview before stop."}), flush=True)
+    body=json.loads(sys.stdin.readline())
+print(json.dumps({"text":body["final"]}))
 "#;
+        let script = format!("#{}\n{script}", "x".repeat(34 * 1024));
         for cancel in [false, true] {
             let _ = fs::remove_file(&marker);
             let owner = Request::reserve(None).unwrap();
             let flag = owner.cancel.clone();
             let (text, final_text) = mpsc::channel();
+            let preview = SharedVoicePreview::default();
+            let sender_preview = preview.clone();
             let ready = marker.clone();
             let send = std::thread::spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(4);
@@ -225,10 +360,20 @@ print(json.dumps({"text":body}))
                     // Keep stdin's source alive so the native supervisor has to cancel it.
                     std::thread::sleep(Duration::from_millis(180));
                 } else {
+                    sender_preview.lock().observe("First sentence. Se");
+                    sender_preview.lock().observe("First sentence. Second.");
+                    let preview_deadline = Instant::now() + Duration::from_secs(3);
+                    loop {
+                        if sender_preview.lock().text() == Some("Preview before stop.") {
+                            break;
+                        }
+                        assert!(Instant::now() < preview_deadline);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     text.send("The whole first and last sentence.".into()).unwrap();
                 }
             });
-            let reply = run_for_voice(&runtime, script, serde_json::json!({"marker":marker}), final_text, &owner);
+            let reply = run_for_voice(&runtime, &script, serde_json::json!({"marker":marker}), final_text, preview, &owner);
             send.join().unwrap();
             if cancel {
                 assert_eq!(reply.unwrap_err(), "local_translation_cancelled");

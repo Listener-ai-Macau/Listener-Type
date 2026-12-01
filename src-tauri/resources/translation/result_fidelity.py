@@ -59,11 +59,12 @@ def preserve_layout_and_years(source, translated, source_language, target_langua
     return ''.join(result), edits
 
 
-def assemble_translations(parts, max_bytes=60000):
+def assemble_translations(parts, max_bytes=60000, *, compact_cjk=False):
     result = ''
     size = 0
     for value in parts:
-        separator = bool(result and value and not result[-1].isspace() and not value[0].isspace())
+        separator = bool(result and value and not result[-1].isspace() and not value[0].isspace()
+                         and not (compact_cjk and result[-1] in '。！？'))
         size += len(value.encode('utf8')) + int(separator)
         if size > max_bytes:
             raise ValueError('local_translation_output_limit')

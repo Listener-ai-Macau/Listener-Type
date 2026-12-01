@@ -170,14 +170,15 @@ pub(super) fn prepare_voice(
     source: &str,
     target: &str,
     final_text: std::sync::mpsc::Receiver<String>,
+    preview: supervised::SharedVoicePreview,
     owner: &supervised::Request,
 ) -> Result<String, String> {
-    run(root, source, target, Input::Voice(final_text), owner)
+    run(root, source, target, Input::Voice(final_text, preview), owner)
 }
 
 enum Input<'a> {
     Complete(&'a str),
-    Voice(std::sync::mpsc::Receiver<String>),
+    Voice(std::sync::mpsc::Receiver<String>, supervised::SharedVoicePreview),
 }
 
 fn run(root: &Path, source: &str, target: &str, input: Input<'_>, owner: &supervised::Request) -> Result<String, String> {
@@ -195,7 +196,7 @@ fn run(root: &Path, source: &str, target: &str, input: Input<'_>, owner: &superv
     };
     let entry = match &input {
         Input::Complete(_) => "enhanced_main()",
-        Input::Voice(_) => "enhanced_main(deferred=True)",
+        Input::Voice(..) => "enhanced_main(deferred=True)",
     };
     let script = format!("__name__='listener_translation_worker'\n{WORKER}\n{}\n{}\n{}\n{}\n{}\n{entry}\n",
         include_str!("../../resources/translation/date_fidelity.py"), include_str!("../../resources/translation/result_fidelity.py"),
@@ -209,7 +210,8 @@ fn run(root: &Path, source: &str, target: &str, input: Input<'_>, owner: &superv
             parameters["text"] = serde_json::Value::String(text.to_owned());
             supervised::run(&runtime, &script, parameters, Duration::from_secs(180), owner)
         }
-        Input::Voice(final_text) => supervised::run_for_voice(&runtime, &script, parameters, final_text, owner),
+        Input::Voice(final_text, preview) =>
+            supervised::run_for_voice(&runtime, &script, parameters, final_text, preview, owner),
     }
 }
 

@@ -24,6 +24,10 @@ impl<T> SessionResource<T> {
     fn into_inner(self) -> T {
         self.resource
     }
+
+    pub(super) fn get(&self) -> &T {
+        &self.resource
+    }
 }
 
 pub(super) struct SharedRecordingMuteState {

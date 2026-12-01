@@ -4081,12 +4081,31 @@ fn start_voice_translation_warmup(inner: &Arc<Inner>, session_id: SessionId) {
     drop(state);
     let owner = Arc::downgrade(inner);
     tauri::async_runtime::spawn(async move {
+        let mut last_preview = None;
         while !cancel.load(Ordering::Acquire) {
             let active = owner.upgrade().is_some_and(|inner| {
                 let state = inner.state.lock();
-                !inner.shutdown.load(Ordering::Acquire) && state.session_id == session_id
+                let current = !inner.shutdown.load(Ordering::Acquire) && state.session_id == session_id
                     && !state.cancelled
-                    && matches!(state.phase, SessionPhase::Starting | SessionPhase::Listening | SessionPhase::Processing)
+                    && matches!(state.phase, SessionPhase::Starting | SessionPhase::Listening | SessionPhase::Processing);
+                let listening = current && state.phase == SessionPhase::Listening;
+                drop(state);
+                if listening {
+                    let preview = current_voice_translation_preview(&inner, session_id);
+                    if preview != last_preview {
+                        if let Some(message) = preview.as_ref() {
+                            let published = support::publish_dictation_capsule(
+                                &inner, session_id, DictationUiState::Recording, 0.0,
+                                Some(message.clone()), None,
+                            );
+                            if published && last_preview.is_none() {
+                                log::info!("[local-translation] voice preview published session={session_id}");
+                            }
+                        }
+                        last_preview = preview;
+                    }
+                }
+                current
             });
             if !active {
                 cancel.store(true, Ordering::Release);
@@ -4095,6 +4114,13 @@ fn start_voice_translation_warmup(inner: &Arc<Inner>, session_id: SessionId) {
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         }
     });
+}
+
+fn current_voice_translation_preview(inner: &Arc<Inner>, session_id: SessionId) -> Option<String> {
+    let prefs = inner.prefs.get();
+    inner.voice_translation_warmup.lock().as_ref()
+        .filter(|resource| resource.session_id == session_id && resource.get().matches(&prefs))
+        .and_then(|resource| resource.get().preview_text())
 }
 
 /// Dispatch only the user's chosen translation engine. Offline failure retains
