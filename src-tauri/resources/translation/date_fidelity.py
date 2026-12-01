@@ -97,3 +97,36 @@ def preserve_explicit_years(source, translated, source_language, target_language
     if any(actual[key] < count for key, count in expected.items()):
         raise DateFidelityError('local_translation_date_fidelity')
     return result, edits
+
+
+# Cantonese can encode a date and part of day together, for example 聽朝.
+# Expand the conventional forms before translation so the model sees both facts.
+_CANTONESE_DAY_TERMS = {
+    '聽朝早': '明天早上', '听朝早': '明天早上', '聽朝': '明天早上', '听朝': '明天早上',
+    '聽日': '明天', '听日': '明天', '琴日': '昨天', '尋日': '昨天', '寻日': '昨天', '噚日': '昨天',
+    '後日': '後天', '后日': '后天', '前日': '前天',
+}
+_CANTONESE_DAY = re.compile('|'.join(_CANTONESE_DAY_TERMS))
+_EN_RELATIVE_DAY = re.compile(
+    r'\b(?:(?P<after>day after tomorrow)|(?P<before>day before yesterday)|'
+    r'(?P<tomorrow>tomorrow)|(?P<yesterday>yesterday)|(?P<today>today|tonight))\b', re.I,
+)
+_ZH_RELATIVE_DAY = re.compile(
+    r'(?P<after>後天|后天)|(?P<before>前天)|(?P<tomorrow>明天|明早|明晚)|'
+    r'(?P<yesterday>昨天|昨晚|昨早)|(?P<today>今天|今日|今晚|今早)',
+)
+
+
+def explicit_relative_days(value, language):
+    if language == 'yue':
+        return _CANTONESE_DAY.sub(lambda match: _CANTONESE_DAY_TERMS[match[0]], value)
+    return value
+
+
+def require_relative_days(original, translation, source, target):
+    def day_names(value, language):
+        pattern = _EN_RELATIVE_DAY if language == 'en' else _ZH_RELATIVE_DAY
+        return {match.lastgroup for match in pattern.finditer(explicit_relative_days(value, language))}
+
+    if day_names(original, source) != day_names(translation, target):
+        raise ValueError('local_translation_date_fidelity')

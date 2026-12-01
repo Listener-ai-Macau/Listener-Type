@@ -51,6 +51,15 @@ class DateFidelityTests(unittest.TestCase):
         text = 'Order 2026 needs 500 samples.'
         self.assertEqual(module.preserve_explicit_years('订单2026需要500件样品。', text, 'zh'), (text, []))
 
+    def test_cantonese_relative_date_survives_real_model_normalization(self):
+        self.assertEqual(module.explicit_relative_days('聽朝九點，後日再談。', 'yue'), '明天早上九點，後天再談。')
+        module.require_relative_days('聽朝九點。', 'Tomorrow at 9 a.m.', 'yue', 'en')
+        module.require_relative_days('我明天下午三点等你。', '聽日下午三點等你。', 'zh', 'yue')
+        with self.assertRaisesRegex(ValueError, 'local_translation_date_fidelity'):
+            module.require_relative_days('聽朝九點。', 'At 9 a.m.', 'yue', 'en')
+        with self.assertRaisesRegex(ValueError, 'local_translation_date_fidelity'):
+            module.require_relative_days('the day after tomorrow', '明天', 'en', 'zh')
+
     def test_iso_and_invalid_source_calendar_are_not_guessed(self):
         text = '2028-02-29 14:30'
         self.assertEqual(module.preserve_explicit_years('2028年2月29日14:30', text, 'zh'), (text, []))

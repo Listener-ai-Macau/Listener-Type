@@ -161,7 +161,8 @@ def _translate_enhanced(request):
                 outputs.extend([value] * count)
                 continue
             if value not in cache:
-                messages = [{'role': 'user', 'content': f'将以下文本翻译为{target_language}，注意只需要输出翻译后的结果，不要额外解释：\n\n{value}'}]
+                model_input = explicit_relative_days(value, source)
+                messages = [{'role': 'user', 'content': f'将以下文本翻译为{target_language}，注意只需要输出翻译后的结果，不要额外解释：\n\n{model_input}'}]
                 prompt = call('/apply-template', {'messages': messages, 'add_generation_prompt': True})['prompt']
                 tokens = call('/tokenize', {'content': prompt, 'add_special': False, 'parse_special': True})['tokens']
                 if len(tokens) + _OUTPUT > _CONTEXT:
@@ -176,6 +177,7 @@ def _translate_enhanced(request):
                 if message.get('reasoning_content') or not (message.get('content') or '').strip():
                     raise ValueError('local_translation_empty_output')
                 translated, changes = preserve_layout_and_years(value, message['content'], source, target)
+                require_relative_days(value, translated, source, target)
                 require_signed_numbers(value, translated)
                 require_no_invented_dollar(value, translated, source)
                 restored += len(changes)
