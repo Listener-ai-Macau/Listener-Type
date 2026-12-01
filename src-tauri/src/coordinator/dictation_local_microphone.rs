@@ -1368,8 +1368,13 @@ mod local_microphone_tests {
         assert!(proof.is_some());
         assert!(!finish_local_wake_replay(inner, SessionId::new_v4(), None, source, proof));
         assert!(finish_local_wake_replay(inner, owner, None, source, proof));
-        assert_eq!(pause_early_display_text(inner, owner, phrase).as_deref(), Some("正文可以再提开始录音。"));
-        assert!(resolve_automatic_wake_text(inner, owner, phrase, false).activation_resolved);
+        // A verified interior command is removed while keeping the rest of the
+        // already admitted owner's speech, including a later literal mention.
+        let expected = "前面一句，正文可以再提开始录音。";
+        assert_eq!(pause_early_display_text(inner, owner, phrase).as_deref(), Some(expected));
+        let final_text = resolve_automatic_wake_text(inner, owner, phrase, false);
+        assert!(final_text.activation_resolved);
+        assert_eq!(final_text.text, expected);
     }
 
     #[test]
