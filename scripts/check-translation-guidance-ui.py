@@ -21,7 +21,7 @@ with sync_playwright() as pw:
     window.__guidanceFixture=(cmd,args,mock)=>{
      window.__guidanceCalls.push(cmd);
      const value=mock();
-     if(cmd==='get_settings')return {...value,translationHotkey:{primary:'F9',modifiers:['ctrl','alt']},translationTargetLanguage:'English'};
+     if(cmd==='get_settings')return {...value,translationHotkey:{primary:'F9',modifiers:['ctrl','alt']},dictationHotkey:{primary:'RightControl',modifiers:[]},translationTargetLanguage:'English'};
      return value;
     };
    """.replace('LOCALE',json.dumps(locale)))

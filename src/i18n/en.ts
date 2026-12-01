@@ -730,10 +730,10 @@ export const en: typeof zhCN = {
       hotkeySaveFailed: 'Failed to save the translation shortcut. Please try again.',
     },
     howto: {
-      title: 'How to use',
+      title: 'Voice translation shortcuts',
       step1: 'Place the text cursor in another app (Notes, mail, chat — anything with a text field).',
-      step2: 'Start recording with your device recording key or the recording shortcut ({{trigger}}).',
-      step3: 'During recording, press {{shortcut}} once to translate this recording. You do not need to hold it.',
+      step2: 'Start recording with your device recording key or the recording shortcut (<keycap>{{trigger}}</keycap>).',
+      step3: 'During recording, press <keycap>{{shortcut}}</keycap> once to translate this recording. You do not need to hold it.',
       step4: 'Use the same recording key or shortcut to stop.',
       step5: 'The translated text is inserted at your cursor after processing.',
       deviceTitle: 'Use a dedicated device key',

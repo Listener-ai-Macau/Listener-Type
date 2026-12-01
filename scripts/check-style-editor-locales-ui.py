@@ -24,7 +24,7 @@ with sync_playwright() as pw:
     response=route.fetch();text=response.text();old='if (!isTauri) {\n    return mock();\n  }';assert old in text
     route.fulfill(response=response,body=text.replace(old,'if (!isTauri) {\n    return window.__localesFixture(cmd,args,mock);\n  }',1))
    page.route(re.compile(r'/src/lib/ipc\.ts(?:\?.*)?$'),route_ipc);page.goto(a.url,wait_until='networkidle')
-   page.locator('aside nav button').nth(2).click();page.locator('[data-tool=style]').click()
+   page.locator('[data-main-settings] button').click();page.locator('[data-recording-setup=style] button').click()
    expect(page.get_by_role('heading',name=copy['title'],exact=True)).to_be_visible()
    expect(page.get_by_role('button',name=copy['importZip'],exact=True)).to_be_visible()
    page.get_by_role('button',name=re.compile('^'+re.escape(copy['addPackTileTitle']))).click()
@@ -51,7 +51,7 @@ with sync_playwright() as pw:
     kept=next(x for x in reads[-1] if x['id']==old['id'])
     assert all(kept[key]==old[key] for key in ['id','name','description','prompt','examples','tags','kind','baseMode'])
    checks.append({'locale':locale,'scope':'Localized editor/new template, literal hotword slot, explicit named save and original packs retained in local UI fixture','passed':True})
-   page.locator('.ol-tools-back').click();page.locator('[data-tool=vocab]').click()
+   page.locator('.ol-tools-back').click();page.locator('[data-recording-setup=vocab] button').click()
    page.get_by_role('button',name=re.compile('^'+re.escape(vocab[locale]['title']))).click()
    for label in names[locale]:expect(page.get_by_role('button',name=label,exact=True)).to_be_visible()
    page.get_by_role('button',name=vocab[locale]['edit'].replace('{{name}}',names[locale][1]),exact=True).click()

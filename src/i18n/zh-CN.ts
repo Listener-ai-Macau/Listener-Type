@@ -727,10 +727,10 @@ export const zhCN = {
       hotkeySaveFailed: '翻译快捷键保存失败，请重试。',
     },
     howto: {
-      title: '使用方法',
+      title: '语音翻译快捷键',
       step1: '在另一个 app 的输入框里聚焦光标（备忘录、邮件、聊天窗口都行）。',
-      step2: '用设备的录音键，或录音快捷键（{{trigger}}）开始录音。',
-      step3: '录音过程中按一次 {{shortcut}}，让这次录音走翻译；不需要按住。',
+      step2: '用设备的录音键，或录音快捷键（<keycap>{{trigger}}</keycap>）开始录音。',
+      step3: '录音过程中按一次 <keycap>{{shortcut}}</keycap>，让这次录音走翻译；不需要按住。',
       step4: '用同一个录音键或快捷键结束录音。',
       step5: '处理完成后，译文会输入到光标位置。',
       deviceTitle: '也可以设置专门的设备翻译键',

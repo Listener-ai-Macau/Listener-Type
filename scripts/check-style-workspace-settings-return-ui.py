@@ -57,8 +57,8 @@ with sync_playwright() as pw:
             if entry == 'overview':
                 page.get_by_role('button', name='Open text workspace', exact=True).click()
             else:
-                page.locator('aside nav').get_by_role('button', name='Tools', exact=True).click()
-                page.locator('[data-tool="style"]').click()
+                page.locator('[data-main-settings] button').click()
+                page.locator('[data-recording-setup="style"] button').click()
                 page.get_by_role('button', name='Try Light polish', exact=True).click()
             workspace = page.locator('dialog.ol-style-trial').first
             select_option(workspace.get_by_role('combobox', name='Trial style', exact=True), 'builtin.light')

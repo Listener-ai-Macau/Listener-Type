@@ -5,8 +5,8 @@
 //   - 看完整使用说明（怎么触发、按钮位置、胶囊显示）
 
 import { useEffect, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { Card, PageHeader } from './_atoms';
+import { Trans, useTranslation } from 'react-i18next';
+import { Btn, Card, PageHeader } from './_atoms';
 import { SavedToast } from '../components/SavedToast';
 import { StyleTextTrial } from '../components/StyleTextTrial';
 import { LocalTranslationSetup } from '../components/LocalTranslationSetup';
@@ -20,7 +20,7 @@ import type { UserPreferences } from '../lib/types';
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'failed';
 
-export function Translation() {
+export function Translation({ onOpenShortcuts }: { onOpenShortcuts?: () => void }) {
   const { t, i18n } = useTranslation();
   const { prefs, loading, error, refresh, updatePrefs: savePrefs } = useHotkeySettings();
   const [saveState, setSaveState] = useState<SaveState>('idle');
@@ -132,6 +132,13 @@ export function Translation() {
 
   const triggerLabel = formatComboLabel(prefs.dictationHotkey);
   const translationHotkeyLabel = formatComboLabel(prefs.translationHotkey);
+  const hasRecordingShortcut = Boolean(prefs.dictationHotkey.primary.trim());
+  const hasTranslationShortcut = Boolean(prefs.translationHotkey.primary.trim());
+  const keycap = <kbd style={{
+    display: 'inline-block', padding: '1px 6px', border: '1px solid var(--ol-line-strong)',
+    borderRadius: 5, background: 'var(--ol-surface-2)', color: 'var(--ol-ink)',
+    fontFamily: 'var(--ol-font-mono)', fontSize: '0.95em', whiteSpace: 'nowrap',
+  }} />;
   const enabled = prefs.translationTargetLanguage.trim() !== '';
 
   const localQuality = localTranslationQualityForPair(
@@ -190,6 +197,32 @@ export function Translation() {
 
         <SavedToast saveState={saveState} message={saveMessage} />
 
+        <Card>
+          <section data-translation-howto aria-labelledby="translation-guide-title">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              <h2 id="translation-guide-title" style={{ fontSize: 14, fontWeight: 650, margin: 0 }}>{t('translation.howto.title')}</h2>
+              {onOpenShortcuts && <span data-translation-open-shortcuts>
+                <Btn variant="ghost" size="sm" onClick={onOpenShortcuts}>{t('settings.sections.shortcuts')}</Btn>
+              </span>}
+            </div>
+            <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.9, color: 'var(--ol-ink-2)' }}>
+              <li>{t('translation.howto.step1')}</li>
+              <li>{hasRecordingShortcut ? <Trans i18nKey="translation.howto.step2" values={{ trigger: triggerLabel }} components={{ keycap }} />
+                : t('shortcutDefaults.usageUnbound')}</li>
+              <li>{hasTranslationShortcut ? <Trans i18nKey="translation.howto.step3" values={{ shortcut: translationHotkeyLabel }} components={{ keycap }} />
+                : t('shortcutDefaults.translationUnbound')}</li>
+              <li>{t('translation.howto.step4')} {t('translation.howto.step5')}</li>
+            </ol>
+            <div data-translation-mode-indicator style={{ marginTop: 8, fontSize: 12, lineHeight: 1.6, color: 'var(--ol-ink-3)' }}>
+              {t('translation.howto.indicatorDesc')}
+            </div>
+            <details data-translation-device-howto style={{ marginTop: 8, fontSize: 12, lineHeight: 1.6, color: 'var(--ol-ink-3)' }}>
+              <summary style={{ cursor: 'pointer' }}>{t('translation.howto.deviceTitle')}</summary>
+              <div style={{ marginTop: 5 }}>{t('translation.howto.deviceDesc')}</div>
+            </details>
+          </section>
+        </Card>
+
         {/* The output choice comes first; working languages do not choose it. */}
         <Card>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
@@ -243,7 +276,6 @@ export function Translation() {
                 current.translationTargetLanguage, current.localTranslationQuality),
             }), t('translation.save.targetFailed')); }}
             onBusy={setPreparingLocal} />}
-          <p style={{ marginTop: 12, fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>{t('offlineTranslation.voiceHint')}</p>
           <div style={{ marginTop: 12 }}>
             <button type="button" className="ol-btn ol-btn-secondary" disabled={!enabled}
               data-translation-try-text onClick={() => setTrialOpen(true)}>
@@ -252,26 +284,6 @@ export function Translation() {
             <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>
               {t('translation.tryTextHint')}
             </div>
-          </div>
-        </Card>
-
-        <Card>
-          <div data-translation-howto>
-            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>{t('translation.howto.title')}</div>
-            <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: 'var(--ol-ink-2)', lineHeight: 1.7 }}>
-              <li>{t('translation.howto.step1')}</li>
-              <li>{prefs.dictationHotkey.primary.trim() ? t('translation.howto.step2', { trigger: triggerLabel }) : t('shortcutDefaults.usageUnbound')}</li>
-              <li>{prefs.translationHotkey.primary.trim() ? t('translation.howto.step3', { shortcut: translationHotkeyLabel }) : t('shortcutDefaults.translationUnbound')}</li>
-              <li>{t('translation.howto.step4')}</li>
-              <li>{t('translation.howto.step5')}</li>
-            </ol>
-          </div>
-          <div data-translation-device-howto style={{ marginTop: 14, fontSize: 12.5, color: 'var(--ol-ink-2)', lineHeight: 1.7 }}>
-            <div style={{ fontWeight: 600 }}>{t('translation.howto.deviceTitle')}</div>
-            <div>{t('translation.howto.deviceDesc')}</div>
-          </div>
-          <div data-translation-mode-indicator style={{ marginTop: 12, fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>
-            {t('translation.howto.indicatorDesc')}
           </div>
         </Card>
 

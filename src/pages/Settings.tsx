@@ -4,7 +4,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { PageHeader } from './_atoms';
+import { Btn, Card, PageHeader } from './_atoms';
 import { RecordingSection } from './settings/RecordingSection';
 import { DeviceSection } from './settings/DeviceSection';
 import { ProvidersSection } from './settings/ProvidersSection';
@@ -20,13 +20,14 @@ interface SettingsProps {
   initialSection?: SettingsSectionId;
   initialProviderFocus?: 'llm';
   onSetupListener?: () => void;
+  onOpenRecordingSetup?: (tab: 'style' | 'vocab') => void;
 }
 // "关于" tab 已移除（内容并入外层 SettingsModal 的 About 页，避免设置内外重复入口）。
 export type SettingsSectionId = 'recording' | 'device' | 'providers' | 'localAsr' | 'shortcuts' | 'advanced' | 'permissions' | 'language';
 
 const SECTION_ORDER: SettingsSectionId[] = ['recording', 'device', 'shortcuts', 'providers', 'advanced'];
 
-export function Settings({ embedded = false, initialSection = 'recording', initialProviderFocus, onSetupListener }: SettingsProps) {
+export function Settings({ embedded = false, initialSection = 'recording', initialProviderFocus, onSetupListener, onOpenRecordingSetup }: SettingsProps) {
   const { t } = useTranslation();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [providerFocus, setProviderFocus] = useState(initialProviderFocus);
@@ -159,7 +160,17 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
             ...(embedded ? { minHeight: 0, overflow: 'auto', paddingRight: 4, paddingBottom: 16 } : {}),
           }}
         >
-          {section === 'recording' && <RecordingSection onSetupListener={onSetupListener} />}
+          {section === 'recording' && <>
+            {onOpenRecordingSetup && <Card style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <span data-recording-setup="style">
+                <Btn size="sm" variant="ghost" onClick={() => onOpenRecordingSetup('style')}>{t('simpleTextWorkflow.dictationStyles')}</Btn>
+              </span>
+              <span data-recording-setup="vocab">
+                <Btn size="sm" variant="ghost" onClick={() => onOpenRecordingSetup('vocab')}>{t('nav.vocab')}</Btn>
+              </span>
+            </Card>}
+            <RecordingSection onSetupListener={onSetupListener} />
+          </>}
           {section === 'device' && <DeviceSection />}
           {section === 'providers' && <ProvidersSection onOpenLocalAsr={() => {
             setProviderFocus(undefined);

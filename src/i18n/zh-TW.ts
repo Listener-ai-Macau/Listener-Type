@@ -729,10 +729,10 @@ export const zhTW: typeof zhCN = {
       hotkeySaveFailed: '翻譯快捷鍵保存失敗，請重試。',
     },
     howto: {
-      title: '使用方法',
+      title: '語音翻譯快捷鍵',
       step1: '在另一個 app 的輸入框裏聚焦光標（備忘錄、郵件、聊天窗口都行）。',
-      step2: '用裝置的錄音鍵，或錄音快捷鍵（{{trigger}}）開始錄音。',
-      step3: '錄音過程中按一次 {{shortcut}}，讓這次錄音進行翻譯；不需要按住。',
+      step2: '用裝置的錄音鍵，或錄音快捷鍵（<keycap>{{trigger}}</keycap>）開始錄音。',
+      step3: '錄音過程中按一次 <keycap>{{shortcut}}</keycap>，讓這次錄音進行翻譯；不需要按住。',
       step4: '用同一個錄音鍵或快捷鍵結束錄音。',
       step5: '處理完成後，譯文會輸入到游標位置。',
       deviceTitle: '也可以設定專用的裝置翻譯鍵',

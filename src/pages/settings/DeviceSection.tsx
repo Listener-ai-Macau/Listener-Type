@@ -237,7 +237,7 @@ function SelectedDeviceKeysCard({ device, value, onRead, onConnectionIssue }: {
   const [saveFailed,setSaveFailed]=useState(false);
   const [dirty,setDirty]=useState(false);
   const [message,setMessage]=useState('');
-  const [layoutsOpen,setLayoutsOpen]=useState(false);
+  const [layoutView, setLayoutView] = useState<'library' | 'practice' | 'phrases' | null>(null);
   const [installedApps,setInstalledApps]=useState<InstalledApplication[]>([]);
   const [installedAppsLoading,setInstalledAppsLoading]=useState(false);
   const autoOpenDeviceKeyActionMenu=import.meta.env.DEV && new URLSearchParams(window.location.search).get('openDeviceKeyActionMenu')==='1';
@@ -343,6 +343,17 @@ function SelectedDeviceKeysCard({ device, value, onRead, onConnectionIssue }: {
             {t('settings.deviceKeys.restoreKeyboardDefaults')}
           </Btn>
         </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+          <span data-device-layout-entry="library">
+            <Btn variant="ghost" size="sm" onClick={() => setLayoutView('library')}>{t('deviceLayouts.library')}</Btn>
+          </span>
+          <span data-device-layout-entry="practice">
+            <Btn variant="ghost" size="sm" onClick={() => setLayoutView('practice')}>{t('devicePractice.open')}</Btn>
+          </span>
+          <span data-device-layout-entry="phrases">
+            <Btn variant="ghost" size="sm" onClick={() => setLayoutView('phrases')}>{t('savedPhrases.title')}</Btn>
+          </span>
+        </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 12 }}>
           {DEVICE_GESTURES.map(gesture => (
             <DeviceKeyGestureGroup
@@ -369,14 +380,15 @@ function SelectedDeviceKeysCard({ device, value, onRead, onConnectionIssue }: {
         {saving && <div role="status" style={{fontSize:12,marginTop:10}}>{t('settings.device.autoSaving','正在保存到设备…')}</div>}
         {message && <div role="status" style={{fontSize: 12, marginTop: 10}}>{message}</div>}
         <div style={{display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12}}>
-          <Btn variant="ghost" size="sm" onClick={() => setLayoutsOpen(true)}>{t('deviceLayouts.library')}</Btn>
           <Btn variant="ghost" size="sm" onClick={() => void read()} disabled={!device || busy}>{t('settings.device.readFromDevice', '读取')}</Btn>
           {dirty && saveFailed && <Btn variant="blue" size="sm" onClick={() => void save()} disabled={!device || busy}>{t('settings.device.retrySave','重试保存')}</Btn>}
         </div>
         </fieldset>
-        {layoutsOpen && <DeviceLayoutsDialog initialProfile={profile} initialKnob={knobRotationAction}
-          onClose={() => setLayoutsOpen(false)}
-          onUseLayout={device ? layout => {
+        {layoutView && <DeviceLayoutsDialog initialProfile={profile} initialKnob={knobRotationAction}
+          initialPractice={layoutView === 'practice'} initialPhrases={layoutView === 'phrases'}
+          rememberSelection={layoutView !== 'library'}
+          onClose={() => setLayoutView(null)}
+          onUseLayout={device && layoutView === 'library' ? layout => {
             for (const gesture of DEVICE_GESTURES) {
               for (const id of ['key1','key2','key3','key4','knob'] as const) editKey(gesture.mapKey,id,layout.profile[gesture.mapKey][id],true,true);
             }

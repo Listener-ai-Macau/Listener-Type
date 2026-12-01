@@ -30,6 +30,7 @@ interface SettingsModalProps {
   initialSettingsSection?: SettingsSectionId;
   initialProviderFocus?: 'llm';
   onSetupListener?: () => void;
+  onOpenRecordingSetup?: (tab: 'style' | 'vocab') => void;
 }
 
 // 稳定 ID（与 i18n key 一致，方便 modal.sections.* 渲染）。
@@ -48,7 +49,7 @@ interface ModalGroup {
 
 const RELEASE_NOTES_URL = 'https://github.com/Listener-ai-Macau/Listener-Type/releases';
 
-export function SettingsModal({ os: _os, onClose, initialSettingsSection, initialProviderFocus, onSetupListener }: SettingsModalProps) {
+export function SettingsModal({ os: _os, onClose, initialSettingsSection, initialProviderFocus, onSetupListener, onOpenRecordingSetup }: SettingsModalProps) {
   const { t } = useTranslation();
   const { prefs, loading: prefsLoading } = useHotkeySettings();
   // Choose once per opening. Changing input source inside Recording must not
@@ -216,7 +217,8 @@ export function SettingsModal({ os: _os, onClose, initialSettingsSection, initia
             // SettingsContent 自己接管 flex:1 + 内部右栏 scroll，外层不能再加 overflow:auto。
             <div style={{ flex: 1, minHeight: 0, padding: '10px 28px 28px', display: 'flex', flexDirection: 'column' }}>
               {entrySection.current ? (
-                <SettingsContent embedded initialSection={entrySection.current} initialProviderFocus={initialProviderFocus} onSetupListener={onSetupListener} />
+                <SettingsContent embedded initialSection={entrySection.current} initialProviderFocus={initialProviderFocus}
+                   onSetupListener={onSetupListener} onOpenRecordingSetup={onOpenRecordingSetup} />
               ) : (
                 <div role="status">{t('common.loading')}</div>
               )}

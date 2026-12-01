@@ -119,6 +119,7 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
     [t],
   );
   const Page = (NAV_BASE.find((n) => n.id === currentTab) ?? NAV_BASE[0]).cmp;
+  const isRecordingSetup = currentTab === 'style' || currentTab === 'vocab';
   const primaryTab = isToolTab(currentTab) ? 'tools' : currentTab;
 
   // sidebar nav 滑动指示器：测量当前 active button 的 offsetTop / height，
@@ -293,6 +294,7 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
           right: 16,
           zIndex: 5,
         }}
+        data-main-settings
       >
         <FooterIcon name="settings" tip={t('shell.footer.settings')} active={settingsOpen} onClick={() => openSettings()} />
       </div>
@@ -478,13 +480,18 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
                   onOpenAudioFile={() => setAudioFileOpen(true)} onOpenSavedDrafts={() => setSavedDraftsOpen(true)} />
               ) : (
                 <>
-                  {isToolTab(currentTab) && <button type="button" onClick={() => setCurrentTab('tools')}
+                  {isToolTab(currentTab) && <button type="button" onClick={() => {
+                     setCurrentTab('tools');
+                     if (isRecordingSetup) openSettings('recording');
+                   }}
                     className="ol-tools-back" style={{ display: 'inline-flex', alignSelf: 'flex-start', alignItems: 'center', gap: 5,
                       marginBottom: 16, padding: '4px 0', border: 0, background: 'transparent',
                       color: 'var(--ol-ink-3)', font: 'inherit', fontSize: 12, cursor: 'pointer' }}>
-                    <Icon name="chevLeft" size={14} />{t('nav.tools')}
+                    <Icon name="chevLeft" size={14} />{t(isRecordingSetup ? 'settings.sections.recording' : 'nav.tools')}
                   </button>}
-                  {currentTab === 'history' ? <History onOpenSavedDrafts={() => setSavedDraftsOpen(true)} savedDraftsOpen={savedDraftsOpen} /> : <Page />}
+                  {currentTab === 'history' ? <History onOpenSavedDrafts={() => setSavedDraftsOpen(true)} savedDraftsOpen={savedDraftsOpen} />
+                    : currentTab === 'translation' ? <Translation onOpenShortcuts={() => openSettings('shortcuts')} />
+                      : <Page />}
                 </>
               )}
             </div>
@@ -526,6 +533,10 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
           initialSettingsSection={settingsInitialSection}
           initialProviderFocus={settingsProviderFocus}
           onSetupListener={os === 'win' ? () => setBlePairingPromptOpen(true) : undefined}
+          onOpenRecordingSetup={tab => {
+            setSettingsOpen(false);
+            setCurrentTab(tab);
+          }}
           onClose={() => setSettingsOpen(false)}
         />
       }
