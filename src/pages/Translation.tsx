@@ -14,14 +14,14 @@ import { SelectLite } from '../components/ui/SelectLite';
 import { SUPPORTED_LANGUAGES } from '../lib/types';
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import { formatComboLabel } from '../lib/hotkey';
-import { localTranslationTargets } from '../lib/localTranslation';
+import { localTargetCode, localTranslationQualityForPair, localTranslationTargets, translationLanguageLabel } from '../lib/localTranslation';
 import { translationTrialPack } from '../lib/translationTrial';
 import type { UserPreferences } from '../lib/types';
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'failed';
 
 export function Translation() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { prefs, loading, error, refresh, updatePrefs: savePrefs } = useHotkeySettings();
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveMessage, setSaveMessage] = useState('');
@@ -119,7 +119,13 @@ export function Translation() {
   };
   const onTargetChange = (translationTargetLanguage: string) => {
     void persistPrefs(
-      current => ({ ...current, translationTargetLanguage }),
+      current => ({
+        ...current,
+        translationTargetLanguage,
+        ...(current.translationEngine === 'local' && localTargetCode(translationTargetLanguage) === 'yue'
+          ? { localTranslationQuality: 'enhanced' as const }
+          : {}),
+      }),
       t('translation.save.targetFailed'),
     );
   };
@@ -128,10 +134,13 @@ export function Translation() {
   const translationHotkeyLabel = formatComboLabel(prefs.translationHotkey);
   const enabled = prefs.translationTargetLanguage.trim() !== '';
 
+  const localQuality = localTranslationQualityForPair(
+    prefs.translationSourceLanguage ?? '', prefs.translationTargetLanguage, prefs.localTranslationQuality,
+  );
   const targetOptions = [
     { value: '', label: t('translation.target.disabled') },
     ...(prefs.translationEngine === 'local' ? localTranslationTargets(SUPPORTED_LANGUAGES) : SUPPORTED_LANGUAGES)
-      .map(lang => ({ value: lang, label: lang })),
+      .map(lang => ({ value: lang, label: lang === 'yue' ? translationLanguageLabel(lang, i18n.resolvedLanguage ?? i18n.language) : lang })),
   ];
 
   return (
@@ -187,7 +196,11 @@ export function Translation() {
             <span style={{ fontSize: 13, fontWeight: 600 }}>{t('offlineTranslation.engine')}</span>
             <SelectLite ariaLabel={t('offlineTranslation.engine')} value={prefs.translationEngine ?? 'cloud'} disabled={preparingLocal}
               onChange={value => { const translationEngine = value as 'local' | 'cloud';
-                void persistPrefs(current => ({ ...current, translationEngine }), t('translation.save.targetFailed')); }}
+                void persistPrefs(current => ({
+                  ...current, translationEngine,
+                  translationTargetLanguage: translationEngine === 'cloud' && localTargetCode(current.translationTargetLanguage) === 'yue'
+                    ? '' : current.translationTargetLanguage,
+                }), t('translation.save.targetFailed')); }}
               options={[{ value: 'local', label: t('offlineTranslation.local') }, { value: 'cloud', label: t('offlineTranslation.cloud') }]}
               style={{ width: '100%', maxWidth: 440, fontSize: 13 }} />
           </label>
@@ -221,10 +234,14 @@ export function Translation() {
             disabled={preparingLocal}
           />
           {prefs.translationEngine === 'local' && <LocalTranslationSetup
-            key={prefs.localTranslationQuality ?? 'standard'} quality={prefs.localTranslationQuality ?? 'standard'}
+            key={localQuality} quality={localQuality}
             onQualityChange={localTranslationQuality => { void persistPrefs(current => ({ ...current, localTranslationQuality }), t('translation.save.targetFailed')); }}
             source={prefs.translationSourceLanguage ?? ''} target={prefs.translationTargetLanguage}
-            onSourceChange={translationSourceLanguage => { void persistPrefs(current => ({ ...current, translationSourceLanguage }), t('translation.save.targetFailed')); }}
+            onSourceChange={translationSourceLanguage => { void persistPrefs(current => ({
+              ...current, translationSourceLanguage,
+              localTranslationQuality: localTranslationQualityForPair(translationSourceLanguage,
+                current.translationTargetLanguage, current.localTranslationQuality),
+            }), t('translation.save.targetFailed')); }}
             onBusy={setPreparingLocal} />}
           <p style={{ marginTop: 12, fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>{t('offlineTranslation.voiceHint')}</p>
           <div style={{ marginTop: 12 }}>
@@ -299,7 +316,7 @@ export function Translation() {
           translationTarget={prefs.translationTargetLanguage}
           initialTranslationEngine={prefs.translationEngine ?? 'cloud'}
           initialTranslationSource={prefs.translationSourceLanguage}
-          initialTranslationQuality={prefs.localTranslationQuality}
+          initialTranslationQuality={localQuality}
           draft={trialDraft} onDraftChange={setTrialDraft} onClose={() => setTrialOpen(false)}
         />
       )}

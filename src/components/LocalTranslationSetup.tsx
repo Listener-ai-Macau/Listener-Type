@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cancelLocalTranslationPreparation, getLocalTranslationStatus, prepareLocalTranslation } from '../lib/ipc';
 import type { LocalTranslationStatus } from '../lib/ipc';
-import { localTargetCode, localTranslationErrorKey, localTranslationKey, localTranslationSources, translationLanguageLabel } from '../lib/localTranslation';
+import { localTargetCode, localTranslationErrorKey, localTranslationKey, localTranslationQualityForPair, localTranslationSources, translationLanguageLabel } from '../lib/localTranslation';
 import type { LocalTranslationReadiness, LocalTranslationQuality } from '../lib/localTranslation';
 import { Btn } from '../pages/_atoms';
 
@@ -54,7 +54,11 @@ export function LocalTranslationSetup({ source, target, onSourceChange, quality 
     return () => window.clearInterval(timer);
   }, [busy, refresh]);
   const targetCode = localTargetCode(target);
-  const sources = localTranslationSources(status?.pairs ?? []);
+  const sources = localTranslationSources(status?.pairs.filter(item => item.target === targetCode) ?? []);
+  if (status?.supported && onQualityChange && quality === 'standard'
+    && (targetCode === 'zh' || targetCode === 'en') && !sources.includes('yue')) {
+    sources.push('yue');
+  }
   const pair = status?.pairs.find(item => item.source === source && item.target === targetCode);
   const ready = !!status?.supported && !!pair?.ready && !busy;
   const key = localTranslationKey(source, target, quality);
@@ -81,7 +85,7 @@ export function LocalTranslationSetup({ source, target, onSourceChange, quality 
       <SelectLite ariaLabel={t('offlineTranslation.quality')} value={quality} disabled={disabled || busy}
         onChange={value => onQualityChange(value as LocalTranslationQuality)}
         options={[
-          { value: 'standard', label: t('offlineTranslation.standard') },
+          { value: 'standard', label: t('offlineTranslation.standard'), disabled: localTranslationQualityForPair(source, target) === 'enhanced' },
           { value: 'enhanced', label: t('offlineTranslation.enhanced') },
         ]} />
     </label>}

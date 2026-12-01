@@ -7,13 +7,26 @@ const CRT: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"
 struct LanguagePair { source: String, target: String }
 
 #[derive(Deserialize)]
-struct EnhancedCatalog { runtime: Asset, model: Asset, pairs: Vec<LanguagePair> }
+#[serde(rename_all = "camelCase")]
+struct EnhancedCatalog {
+    runtime: Asset,
+    model: Asset,
+    prompt_languages: std::collections::BTreeMap<String, String>,
+    pairs: Vec<LanguagePair>,
+}
 fn assets() -> EnhancedCatalog {
     serde_json::from_str(include_str!("../../resources/translation/enhanced-catalog.json")).expect("compiled CPU translation assets")
 }
 
+impl EnhancedCatalog {
+    fn target_language(&self, source: &str, target: &str) -> Option<&str> {
+        self.pairs.iter().find(|pair| pair.source == source && pair.target == target)?;
+        self.prompt_languages.get(target).map(String::as_str)
+    }
+}
+
 pub(super) fn supports(source: &str, target: &str) -> bool {
-    assets().pairs.iter().any(|pair| pair.source == source && pair.target == target)
+    assets().target_language(source, target).is_some()
 }
 
 pub(super) fn status() -> Result<Status, String> {
@@ -150,19 +163,33 @@ fn download_model(asset: &Asset, path: &Path) -> Result<(), String> {
 
 pub(super) fn translate(root: &Path, source: &str, target: &str, text: &str, owner: &supervised::Request) -> Result<String, String> {
     let assets = assets();
+    let target_language = assets.target_language(source, target)
+        .ok_or("local_translation_unsupported_pair")?;
     for id in [RUNTIME, &assets.runtime.id, &assets.model.id] {
         owner.check()?;
         if !manifest_ready(&root.join(id), true) { return Err("local_translation_not_ready".into()); }
     }
     let script = format!("__name__='listener_translation_worker'\n{WORKER}\n{}\n{}\n{}\n{}\n{}\nenhanced_main()\n",
         include_str!("../../resources/translation/date_fidelity.py"), include_str!("../../resources/translation/result_fidelity.py"), include_str!("../../resources/translation/signed_number_fidelity.py"), include_str!("../../resources/translation/currency_fidelity.py"), include_str!("../../resources/translation/enhanced_worker.py"));
-    supervised::run(&root.join(RUNTIME), &script, serde_json::json!({"text": text, "source": source, "target": target,
-        "runtime": root.join(assets.runtime.id), "model": root.join(assets.model.id).join(MODEL_FILE)}), Duration::from_secs(180), owner)
+    supervised::run(&root.join(RUNTIME), &script, serde_json::json!({"text": text, "source": source, "target": target, "target_language": target_language,
+        "runtime": root.join(&assets.runtime.id), "model": root.join(&assets.model.id).join(MODEL_FILE)}), Duration::from_secs(180), owner)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cantonese_pairs_use_the_approved_prompt_language() {
+        let catalog = assets();
+        for language in ["zh", "en"] {
+            assert_eq!(catalog.target_language(language, "yue"), Some("粤语"));
+            assert!(catalog.target_language("yue", language).is_some());
+            assert!(pair_for("yue", language).is_err());
+        }
+        assert_eq!(catalog.target_language("yue", "yue"), None);
+        assert_eq!(catalog.target_language("ja", "yue"), None);
+    }
+
     #[test]
     fn cpu_archive_excludes_accelerators_and_unneeded_executables() {
         assert!(cpu_file("ggml-cpu-x64.dll")); assert!(cpu_file("llama-server-impl.dll"));

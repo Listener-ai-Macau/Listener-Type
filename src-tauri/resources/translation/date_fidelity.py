@@ -18,7 +18,7 @@ _MONTH_WORDS = ('Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|
 _MONTHS = {name: index + 1 for index, name in enumerate(
     ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'])}
 _ISO = re.compile(r'(?<!\d)(?P<base>(?P<year>\d{4})-(?P<month>\d{1,2})-(?P<day>\d{1,2}))(?!\d)')
-_CHINESE = re.compile(r'(?<!\d)(?:(?P<year>\d{4})年\s*)?(?P<base>(?P<month>\d{1,2})月\s*(?P<day>\d{1,2})日)')
+_CHINESE = re.compile(r'(?<!\d)(?:(?P<year>\d{4})年\s*)?(?P<base>(?P<month>\d{1,2})月\s*(?P<day>\d{1,2})[日號号])')
 _MONTH_FIRST = re.compile(
     rf'\b(?P<base>(?P<word>{_MONTH_WORDS})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?)(?!\d)'
     r'(?:(?:,\s*|\s+)(?P<year>\d{4})(?!\d))?', re.IGNORECASE)
@@ -29,7 +29,7 @@ _DAY_FIRST = re.compile(
 
 def _dates(text, language):
     patterns = [(_ISO, 'iso')]
-    patterns += [(_CHINESE, 'prefix')] if language == 'zh' else [(_MONTH_FIRST, 'comma'), (_DAY_FIRST, 'space')]
+    patterns += [(_CHINESE, 'prefix')] if language in {'zh', 'yue'} else [(_MONTH_FIRST, 'comma'), (_DAY_FIRST, 'space')]
     found = []
     for pattern, style in patterns:
         for match in pattern.finditer(text):
@@ -51,8 +51,8 @@ def _dates(text, language):
     return result
 
 
-def preserve_explicit_years(source, translated, source_language):
-    if source_language not in {'zh', 'en'}:
+def preserve_explicit_years(source, translated, source_language, target_language=None):
+    if source_language not in {'zh', 'en', 'yue'}:
         return translated, []
     facts = defaultdict(list)
     for value in _dates(source, source_language):
@@ -60,7 +60,8 @@ def preserve_explicit_years(source, translated, source_language):
             facts[(value['month'], value['day'])].append(value)
     if not facts:
         return translated, []
-    target_language = 'en' if source_language == 'zh' else 'zh'
+    if target_language is None:
+        target_language = 'zh' if source_language == 'en' else 'en'
     targets = _dates(translated, target_language)
     edits = []
     for key, required in facts.items():

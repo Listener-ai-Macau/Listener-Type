@@ -37,7 +37,7 @@ def translation_units(source, splitter):
     return pieces
 
 
-def preserve_layout_and_years(source, translated, source_language):
+def preserve_layout_and_years(source, translated, source_language, target_language=None):
     parts = re.split(r'(\r\n|\r|\n)', source)
     target_lines = [line.strip() for line in re.split(r'\r\n|\r|\n', translated) if line.strip()]
     source_lines = [part for part in parts if part.strip()]
@@ -50,7 +50,7 @@ def preserve_layout_and_years(source, translated, source_language):
         if not part.strip():
             result.append(part)
             continue
-        value, changes = preserve_explicit_years(part, target_lines[index], source_language)
+        value, changes = preserve_explicit_years(part, target_lines[index], source_language, target_language)
         leading = part[:len(part) - len(part.lstrip())]
         trailing = part[len(part.rstrip()):]
         result.append(leading + value + trailing)

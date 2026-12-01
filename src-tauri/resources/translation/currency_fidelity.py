@@ -11,6 +11,6 @@ _TARGET_DOLLAR = re.compile(r'(?<![A-Za-z])(?:US\s*\$|\$|USD(?=\s|[0-9]|$)|(?:US
 
 
 def require_no_invented_dollar(source, translated, source_language):
-    if (source_language == 'zh' and _BARE_YUAN.search(source)
+    if (source_language in {'zh', 'yue'} and _BARE_YUAN.search(source)
             and not _SOURCE_DOLLAR.search(source) and _TARGET_DOLLAR.search(translated)):
         raise ValueError('local_translation_currency_fidelity')

@@ -14,7 +14,7 @@ import { PoliteEditSuggestions } from './PoliteEditSuggestions';
 import { ProviderSettingsDialog } from './ProviderSettingsDialog';
 import { SUPPORTED_LANGUAGES } from '../lib/types';
 import { LocalTranslationSetup } from './LocalTranslationSetup';
-import { canSuggestChineseSource, localTargetCode, localTranslationErrorKey, localTranslationKey, localTranslationTargets, translationLanguageLabel } from '../lib/localTranslation';
+import { canSuggestChineseSource, localTargetCode, localTranslationErrorKey, localTranslationKey, localTranslationQualityForPair, localTranslationTargets, translationLanguageLabel } from '../lib/localTranslation';
 import type { TranslationEngine, LocalTranslationReadiness, LocalTranslationQuality } from '../lib/localTranslation';
 import { SavedTextDraftsDialog } from './SavedTextDraftsDialog';
 import { BufferedSourceFactError, preserveBufferedSourceFacts, preserveTranslatedSourceFacts } from '../lib/bufferedSourceFacts';
@@ -60,7 +60,7 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
   const [translationOriginName, setTranslationOriginName] = useState(inputOriginName ?? '');
   const [translationEngine, setTranslationEngine] = useState<TranslationEngine>(initialTranslationEngine ?? 'local');
   const [translationSource, setTranslationSource] = useState(initialTranslationSource ?? '');
-  const [translationQuality, setTranslationQuality] = useState<LocalTranslationQuality>(initialTranslationQuality ?? 'standard');
+  const [preferredTranslationQuality, setTranslationQuality] = useState<LocalTranslationQuality>(initialTranslationQuality ?? 'standard');
   const [protectedTerms, setProtectedTerms] = useState('');
   const localRequest = useRef<string | null>(null);
   const [optionsOpen, setOptionsOpen] = useState(!taskControl || !!translationTarget);
@@ -70,6 +70,9 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
   const [translationPreparing, setTranslationPreparing] = useState(false);
   const [offlineReadiness, setOfflineReadiness] = useState<LocalTranslationReadiness | null>(null);
   const offline = !!translationTarget && translationEngine === 'local';
+  const translationQuality = offline
+    ? localTranslationQualityForPair(translationSource, translationTarget, preferredTranslationQuality)
+    : preferredTranslationQuality;
   const offlineReady = offlineReadiness?.key === localTranslationKey(translationSource, translationTarget ?? '', translationQuality) && offlineReadiness.ready;
   const cacheKey = (id: string) => translationTarget ? JSON.stringify([id, translationEngine, translationSource, translationQuality]) : id;
   const styleChangePending = extraStyleChoice?.pending || taskControl?.pending;
@@ -568,7 +571,7 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
           disabled={pending || copying || delivering || draftSaving || styleChangePending || translationPreparing}
           onChange={onTranslationTargetChange}
           options={(offline ? localTranslationTargets(SUPPORTED_LANGUAGES) : SUPPORTED_LANGUAGES)
-            .map(language => ({ value: language, label: language }))} />
+            .map(language => ({ value: language, label: language === 'yue' ? translationLanguageLabel(language, i18n.language) : language }))} />
       </label>}
       {translationTarget && <>
         <label className="ol-style-trial-picker">
@@ -578,7 +581,7 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
             onChange={value => setTranslationEngine(value as TranslationEngine)}
             options={[
               { value: 'local', label: t('offlineTranslation.local') },
-              { value: 'cloud', label: t('offlineTranslation.cloud') },
+              { value: 'cloud', label: t('offlineTranslation.cloud'), disabled: localTargetCode(translationTarget) === 'yue' },
             ]} />
         </label>
         {offline && <LocalTranslationSetup key={translationQuality} quality={translationQuality} onQualityChange={setTranslationQuality} source={translationSource} target={translationTarget}

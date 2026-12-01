@@ -82,7 +82,8 @@ def _translate_enhanced(request):
     text, source, target = request['text'], request['source'], request['target']
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
         raise ValueError('local_translation_invalid_text')
-    if (source, target) not in {('zh', 'en'), ('en', 'zh')}:
+    target_language = request.get('target_language')
+    if not isinstance(target_language, str) or not target_language:
         raise ValueError('local_translation_unsupported_pair')
     runtime, model = Path(request['runtime']), Path(request['model'])
     if not (runtime / 'llama-server.exe').is_file() or not model.is_file() or (runtime / 'ggml-vulkan.dll').exists():
@@ -160,8 +161,7 @@ def _translate_enhanced(request):
                 outputs.extend([value] * count)
                 continue
             if value not in cache:
-                language = '英语' if target == 'en' else '中文'
-                messages = [{'role': 'user', 'content': f'将以下文本翻译为{language}，注意只需要输出翻译后的结果，不要额外解释：\n\n{value}'}]
+                messages = [{'role': 'user', 'content': f'将以下文本翻译为{target_language}，注意只需要输出翻译后的结果，不要额外解释：\n\n{value}'}]
                 prompt = call('/apply-template', {'messages': messages, 'add_generation_prompt': True})['prompt']
                 tokens = call('/tokenize', {'content': prompt, 'add_special': False, 'parse_special': True})['tokens']
                 if len(tokens) + _OUTPUT > _CONTEXT:
@@ -175,7 +175,7 @@ def _translate_enhanced(request):
                     raise ValueError('local_translation_output_limit')
                 if message.get('reasoning_content') or not (message.get('content') or '').strip():
                     raise ValueError('local_translation_empty_output')
-                translated, changes = preserve_layout_and_years(value, message['content'], source)
+                translated, changes = preserve_layout_and_years(value, message['content'], source, target)
                 require_signed_numbers(value, translated)
                 require_no_invented_dollar(value, translated, source)
                 restored += len(changes)

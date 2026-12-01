@@ -467,7 +467,7 @@ export const en: typeof zhCN = {
     firstDictationInput: "Microphone and input source",
     firstDictationCancel: "Esc cancels the recording.",
     tryTypedText: "Open text workspace",
-    tryTypedTextHint: 'Windows: local Chinese ↔ English translation needs no API key or translation fee. Download components only if not yet prepared; ready components can be used directly. AI polishing needs a text service.',
+    tryTypedTextHint: 'Windows translates Chinese, English or Cantonese on this PC without a translation API key. Cantonese needs the enhanced model. Prepare the components to use it offline.',
     quickStartTitle: 'Quick start',
     quickStartDesc: "Set up speech recognition to start dictating. AI polishing is optional.",
     quickStartAsrReady: "Speech recognition is configured. Use your device key or recording shortcut to dictate; AI polishing is optional.",

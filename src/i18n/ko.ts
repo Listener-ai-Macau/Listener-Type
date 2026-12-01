@@ -424,7 +424,7 @@ export const ko: typeof zhCN = {
     firstDictationInput: "마이크 및 입력 소스",
     firstDictationCancel: "Esc 키로 녹음을 취소합니다.",
     tryTypedText: "텍스트 작업 공간 열기",
-    tryTypedTextHint: 'Windows 로컬 중국어↔영어 번역에는 API 키나 번역 요금이 필요 없습니다. 구성 요소가 없을 때만 내려받으며, 준비되어 있으면 바로 사용할 수 있습니다. AI 문장 다듬기에는 텍스트 서비스가 필요합니다.',
+    tryTypedTextHint: 'Windows에서 중국어, 영어, 광둥어를 PC 내에서 번역할 수 있습니다. 번역 API 키가 필요 없으며 광둥어는 향상 모델을 준비하면 오프라인으로 사용할 수 있습니다.',
     quickStartTitle: '빠른 시작',
     quickStartDesc: "음성 인식을 설정하면 받아쓰기를 시작할 수 있습니다. AI 문장 다듬기는 선택 사항입니다.",
     quickStartAsrReady: "음성 인식이 설정되었습니다. 기기 버튼이나 녹음 단축키로 받아쓰기를 시작하세요. AI 문장 다듬기는 선택 사항입니다.",

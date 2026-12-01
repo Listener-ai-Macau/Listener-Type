@@ -28,8 +28,9 @@ export function localTranslationSources(pairs: readonly { source: string }[]): s
 }
 
 export function localTranslationTargets(existing: readonly string[]): string[] {
-  const listed = new Set(existing.map(localTargetCode));
-  return [...existing, ...Object.keys(languageCodes).filter(code => !listed.has(code))];
+  const supported = existing.filter(language => !!localTargetCode(language));
+  const listed = new Set(supported.map(localTargetCode));
+  return [...supported, ...Object.keys(languageCodes).filter(code => !listed.has(code))];
 }
 
 // This is a script hint, not language identification: Han also occurs in
@@ -37,6 +38,14 @@ export function localTranslationTargets(existing: readonly string[]): string[] {
 export function canSuggestChineseSource(text: string, target: string): boolean {
   return localTargetCode(target) === 'en' && /\p{Script=Han}/u.test(text)
     && !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text);
+}
+
+export function localTranslationQualityForPair(
+  source: string,
+  target: string,
+  preferred: LocalTranslationQuality = 'standard',
+): LocalTranslationQuality {
+  return localTargetCode(source) === 'yue' || localTargetCode(target) === 'yue' ? 'enhanced' : preferred;
 }
 
 export function localTranslationKey(source: string, target: string, quality: LocalTranslationQuality = 'standard'): string {

@@ -466,7 +466,7 @@ export const zhTW: typeof zhCN = {
     firstDictationInput: "麥克風與輸入來源",
     firstDictationCancel: "按 Esc 可取消錄音。",
     tryTypedText: "開啟文字工作區",
-    tryTypedTextHint: 'Windows 本機中英翻譯無需 API Key 或翻譯費用；元件未準備時需先下載，已準備可直接使用。AI 潤色另需文字服務。',
+    tryTypedTextHint: 'Windows 支援在本機翻譯中文、英語和粵語，無需翻譯 API Key。粵語使用增強模型，準備好元件後即可離線使用。',
     quickStartTitle: '快速開始',
     quickStartDesc: "先設定語音辨識，即可開始聽寫；AI 潤飾為選用功能。",
     quickStartAsrReady: "語音辨識已設定，可透過裝置按鍵或錄音快捷鍵聽寫；AI 潤飾為選用功能。",

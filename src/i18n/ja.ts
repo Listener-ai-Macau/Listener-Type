@@ -424,7 +424,7 @@ export const ja: typeof zhCN = {
     firstDictationInput: "マイクと入力元",
     firstDictationCancel: "Esc で録音をキャンセルできます。",
     tryTypedText: "文章ワークスペースを開く",
-    tryTypedTextHint: 'Windows のローカル中英翻訳に API キーや翻訳料金は不要です。未準備のコンポーネントのみダウンロードが必要で、準備済みならそのまま使えます。AI 文章整形にはテキストサービスが必要です。',
+    tryTypedTextHint: 'Windows では中国語、英語、広東語を PC 上で翻訳できます。翻訳 API キーは不要です。広東語は拡張モデルの準備後にオフラインで利用できます。',
     quickStartTitle: 'クイックスタート',
     quickStartDesc: "音声認識を設定すると入力を始められます。AIによる文章調整は任意です。",
     quickStartAsrReady: "音声認識は設定済みです。デバイスのキーか録音ショートカットで入力できます。AIによる文章調整は任意です。",

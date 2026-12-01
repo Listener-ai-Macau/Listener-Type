@@ -5,9 +5,18 @@
     "bytes": 37178856,
     "sha256": "55f579da702fd47d0c1587589601e84b075541aafb4761046e135409f02428fc"
   },
+  "promptLanguages": {
+    "en": "英语",
+    "zh": "中文",
+    "yue": "粤语"
+  },
   "pairs": [
     { "source": "zh", "target": "en" },
-    { "source": "en", "target": "zh" }
+    { "source": "en", "target": "zh" },
+    { "source": "zh", "target": "yue" },
+    { "source": "yue", "target": "zh" },
+    { "source": "en", "target": "yue" },
+    { "source": "yue", "target": "en" }
   ],
   "model": {
     "id": "hymt2-1.8b-q4km-a0c709d9-v1",
