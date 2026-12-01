@@ -203,7 +203,7 @@ export const ko: typeof zhCN = {
     description: "필요할 때 도구를 선택하세요.",
     style: "말한 내용을 글로 표현하는 방식을 선택합니다.",
     vocab: "이름과 전문 용어의 인식을 돕습니다.",
-    translation: "번역 언어와 단축키를 설정합니다.",
+    translation: '텍스트나 말한 내용을 다른 언어로 번역합니다.',
     selectionAsk: "음성으로 AI에 질문합니다. 선택한 글은 참고 자료로 사용할 수 있습니다.",
   },
   nav: {

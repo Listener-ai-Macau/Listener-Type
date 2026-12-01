@@ -52,7 +52,7 @@ import { shouldRefreshDeviceSettingsOnFocus } from '../../lib/deviceSettingsRefr
 import { DeviceSettingsDraft } from '../../lib/deviceSettingsDraft';
 import { serializeDeviceSettingsSave } from '../../lib/deviceSettingsSaveQueue';
 import { DeviceLayoutsDialog } from '../../components/DeviceLayoutsDialog';
-import { defaultDeviceKeyProfile } from '../../lib/deviceKeyLayouts';
+import { defaultDeviceKeyProfile, writingDeviceKeyProfile } from '../../lib/deviceKeyLayouts';
 
 const DEVICE_KEYS = [
   { id: 'key1' },
@@ -185,6 +185,7 @@ export function DeviceSection() {
   const [selectedDevice, setSelectedDevice] = useState<SettingsDevice | null>(null);
   const [selectedValue, setSelectedValue] = useState<SelectedDeviceSettings | null>(null);
   const [connectionIssue, setConnectionIssue] = useState<ConnectionIssue | null>(null);
+  const [localLayoutView, setLocalLayoutView] = useState<'practice' | 'phrases' | null>(null);
   const chooseDevice = (device: SettingsDevice | null) => {
     setSelectedDevice(device);
     setSelectedValue(null);
@@ -207,6 +208,18 @@ export function DeviceSection() {
       connectionIssue={connectionIssue}
       onConnectionIssue={reportConnectionIssue}
     />
+    <Card style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+      <span data-device-layout-entry="practice">
+        <Btn variant="ghost" size="sm" onClick={() => setLocalLayoutView('practice')}>{t('devicePractice.open')}</Btn>
+      </span>
+      <span data-device-layout-entry="phrases">
+        <Btn variant="ghost" size="sm" onClick={() => setLocalLayoutView('phrases')}>{t('savedPhrases.title')}</Btn>
+      </span>
+    </Card>
+    {localLayoutView && <DeviceLayoutsDialog
+      initialProfile={localLayoutView === 'practice' ? selectedValue?.keys?.profile ?? writingDeviceKeyProfile() : undefined}
+      initialPractice={localLayoutView === 'practice'} initialPhrases={localLayoutView === 'phrases'}
+      rememberSelection onClose={() => setLocalLayoutView(null)} />}
     <SelectedDeviceKeysCard
       key={selectedDevice?.id ?? 'none'}
       device={selectedDevice}
@@ -237,7 +250,7 @@ function SelectedDeviceKeysCard({ device, value, onRead, onConnectionIssue }: {
   const [saveFailed,setSaveFailed]=useState(false);
   const [dirty,setDirty]=useState(false);
   const [message,setMessage]=useState('');
-  const [layoutView, setLayoutView] = useState<'library' | 'practice' | 'phrases' | null>(null);
+  const [layoutsOpen, setLayoutsOpen] = useState(false);
   const [installedApps,setInstalledApps]=useState<InstalledApplication[]>([]);
   const [installedAppsLoading,setInstalledAppsLoading]=useState(false);
   const autoOpenDeviceKeyActionMenu=import.meta.env.DEV && new URLSearchParams(window.location.search).get('openDeviceKeyActionMenu')==='1';
@@ -345,13 +358,7 @@ function SelectedDeviceKeysCard({ device, value, onRead, onConnectionIssue }: {
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
           <span data-device-layout-entry="library">
-            <Btn variant="ghost" size="sm" onClick={() => setLayoutView('library')}>{t('deviceLayouts.library')}</Btn>
-          </span>
-          <span data-device-layout-entry="practice">
-            <Btn variant="ghost" size="sm" onClick={() => setLayoutView('practice')}>{t('devicePractice.open')}</Btn>
-          </span>
-          <span data-device-layout-entry="phrases">
-            <Btn variant="ghost" size="sm" onClick={() => setLayoutView('phrases')}>{t('savedPhrases.title')}</Btn>
+            <Btn variant="ghost" size="sm" onClick={() => setLayoutsOpen(true)}>{t('deviceLayouts.library')}</Btn>
           </span>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 12 }}>
@@ -384,11 +391,9 @@ function SelectedDeviceKeysCard({ device, value, onRead, onConnectionIssue }: {
           {dirty && saveFailed && <Btn variant="blue" size="sm" onClick={() => void save()} disabled={!device || busy}>{t('settings.device.retrySave','重试保存')}</Btn>}
         </div>
         </fieldset>
-        {layoutView && <DeviceLayoutsDialog initialProfile={profile} initialKnob={knobRotationAction}
-          initialPractice={layoutView === 'practice'} initialPhrases={layoutView === 'phrases'}
-          rememberSelection={layoutView !== 'library'}
-          onClose={() => setLayoutView(null)}
-          onUseLayout={device && layoutView === 'library' ? layout => {
+        {layoutsOpen && <DeviceLayoutsDialog initialProfile={profile} initialKnob={knobRotationAction}
+          onClose={() => setLayoutsOpen(false)}
+          onUseLayout={device ? layout => {
             for (const gesture of DEVICE_GESTURES) {
               for (const id of ['key1','key2','key3','key4','knob'] as const) editKey(gesture.mapKey,id,layout.profile[gesture.mapKey][id],true,true);
             }

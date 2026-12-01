@@ -30,11 +30,17 @@ with sync_playwright() as playwright:
                     activeAsrProvider: 'companion-paraformer-large',
                     asrConfigured: true,
                 };
-                if (cmd === 'list_settings_devices') return [
-                    {id: 'usb:COM16:test', transport: 'usb', label: 'COM16'},
-                    {id: 'ble:stale', transport: 'ble', label: 'Offline Listener', liveSettingsRoute: false},
-                    {id: 'ble:live', transport: 'ble', label: 'Connected Listener', liveSettingsRoute: true},
-                ];
+                if (cmd === 'list_settings_devices') {
+                    const devices = [
+                        {id: 'usb:COM16:test', transport: 'usb', label: 'COM16'},
+                        {id: 'ble:stale', transport: 'ble', label: 'Offline Listener', liveSettingsRoute: false},
+                        {id: 'ble:live', transport: 'ble', label: 'Connected Listener', liveSettingsRoute: true},
+                    ];
+                    if (window.listenerSettingsDelayDeviceList) return new Promise(resolve => {
+                        window.listenerSettingsReleaseDeviceList = () => resolve(devices);
+                    });
+                    return devices;
+                }
                 if (cmd === 'get_selected_device_settings') {
                     window.listenerSettingsReads.push(args.device.id);
                     if (args.device.transport === 'usb') throw new Error('usb_settings_port_unavailable:COM16');
@@ -121,7 +127,18 @@ with sync_playwright() as playwright:
         source.click()
         expect(page.get_by_role("option")).to_have_count(3)
         source.press("Escape")
+        page.evaluate("window.listenerSettingsDelayDeviceList = true")
         nav.get_by_role("button", name="设备", exact=True).click()
+        page.wait_for_function("typeof window.listenerSettingsReleaseDeviceList === 'function'")
+        page.locator('[data-device-layout-entry="phrases"] button').click()
+        phrases = page.locator(".ol-device-layout-dialog")
+        expect(phrases.locator(".ol-device-layout-mode button").nth(2)).to_have_attribute("aria-pressed", "true")
+        page.evaluate("window.listenerSettingsDelayDeviceList = false; window.listenerSettingsReleaseDeviceList()")
+        expect(page.locator('.ol-device-settings-card [role="combobox"]').nth(1)).to_contain_text("Connected Listener")
+        expect(phrases.locator(".ol-device-layout-mode button").nth(2)).to_have_attribute("aria-pressed", "true")
+        phrases.locator(".ol-device-layout-heading button").click()
+        expect(phrases).to_have_count(0)
+        checks.append("Local saved phrases stay open when a connected device is discovered and its settings refresh.")
         firmware = page.get_by_role("button", name="固件与维护", exact=True)
         choose_firmware = page.get_by_role("button", name="选择固件 ZIP", exact=True)
         expect(firmware).to_have_attribute("aria-expanded", "true")

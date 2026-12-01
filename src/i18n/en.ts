@@ -202,7 +202,7 @@ export const en: typeof zhCN = {
     description: "Choose a tool when you need it.",
     style: "Choose how your spoken words are written.",
     vocab: "Help recognition with names and specialist terms.",
-    translation: "Set up translation languages and shortcuts.",
+    translation: 'Translate a passage or turn speech into another language.',
     selectionAsk: "Ask AI by voice, with optional selected text as context.",
   },
   nav: {

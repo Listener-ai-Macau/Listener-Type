@@ -199,7 +199,7 @@ export const zhCN = {
     description: "按需要选择一个工具。",
     style: "选择语音转成文字后的表达方式。",
     vocab: "帮助识别姓名、专有名词和常用术语。",
-    translation: "设置翻译语言和快捷键。",
+    translation: '试译一段文字，或把说的话翻成另一种语言。',
     selectionAsk: "说出问题，让 AI 回答；也可参考选中文字。",
   },
   nav: {
