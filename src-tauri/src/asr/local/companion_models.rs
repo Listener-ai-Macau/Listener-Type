@@ -114,6 +114,11 @@ pub(crate) const MAX_CHUNK_PCM_BYTES: usize = 20 * SAMPLE_RATE * 2;
 #[cfg(target_os = "windows")]
 pub(crate) const MAX_LIVE_PHRASE_PCM_BYTES: usize = 60 * SAMPLE_RATE * 2;
 
+#[cfg(target_os = "windows")]
+pub(crate) fn sensevoice_wake_ready() -> bool {
+    CompanionModel::SenseVoice.model_dir().is_some()
+}
+
 pub(crate) fn bundled_available() -> bool {
     #[cfg(target_os = "windows")]
     return CompanionModel::Paraformer.bundled_dir().is_some();
@@ -303,6 +308,33 @@ mod windows {
         run(&model.runtime)
     }
 
+    pub(crate) fn with_sensevoice_wake_recognizer<T>(
+        active: impl Fn() -> bool,
+        decode: impl FnOnce(&SherpaOfflineRecognizer) -> Result<T, String>,
+    ) -> Result<T, String> {
+        // Serialize cold loads and reuse the active SenseVoice dictation slot
+        // when possible. An existing Mandarin dictation model stays intact.
+        static WAKE_DECODE: Mutex<()> = Mutex::new(());
+        let _wake = WAKE_DECODE.try_lock().ok_or("local_wake_helper_busy")?;
+        if !active() {
+            return Err("wake candidate retired".into());
+        }
+        if let Some(slot) = MODEL.try_lock() {
+            if let Some(model) = slot.as_ref().filter(|model| model.kind == CompanionModel::SenseVoice) {
+                return decode(&model.runtime);
+            }
+        } else {
+            return Err("local_wake_helper_busy".into());
+        }
+        let kind = CompanionModel::SenseVoice;
+        let path = kind.model_dir().ok_or_else(|| "请先在本地语音识别设置中下载 SenseVoice。".to_string())?;
+        let model = SherpaOfflineRecognizer::load_companion(&path, kind)?;
+        if !active() {
+            return Err("wake candidate retired".into());
+        }
+        decode(&model)
+    }
+
     pub(crate) async fn prepare(kind: CompanionModel) -> Result<(), String> {
         tokio::task::spawn_blocking(move || with_model(kind, |_| Ok(())))
             .await.map_err(|error| error.to_string())?
@@ -471,6 +503,32 @@ mod windows {
     }
 
     #[cfg(test)]
+    #[test]
+    #[ignore = "requires local SenseVoice weights and neutral PCM"]
+    fn multilingual_captured_wake_preserves_the_first_body_word() {
+        let dir = std::path::PathBuf::from(std::env::var_os("LISTENER_TEST_SENSEVOICE_WAKE_DIR").unwrap());
+        for (file, phrase, first_body) in [
+            ("en_wake_and_body", "Hello Listener", &["please"][..]),
+            ("mix_wake_and_body", "小C比", &["你"][..]),
+            ("public_yue", "呢幾個字", &["都"][..]),
+        ] {
+            let pcm = std::fs::read(dir.join(format!("{file}.pcm"))).unwrap();
+            let candidate_len = pcm.len().min(3 * 32_000);
+            let result = crate::wake_multilingual::confirm(&pcm[..candidate_len], phrase, None).unwrap();
+            assert!(result.matched, "{file}: expected prefix");
+            let endpoint = result.keyword_end_seconds.unwrap();
+            let offset = ((endpoint * 16_000.0).round() as usize) * 2;
+            let body = with_model(CompanionModel::SenseVoice, |model|
+                model.decode_companion_dictation(&pcm[offset..])).unwrap();
+            println!("{file}: end={endpoint:.3}s body={body:?}");
+            let body = body.to_lowercase();
+            assert!(first_body.iter().any(|first| body.trim_start().starts_with(first)), "{file}: {body:?}");
+            let wrong_phrase = crate::wake_multilingual::confirm(&pcm[..candidate_len], "Hello Listeners", None).unwrap();
+            assert!(!wrong_phrase.matched, "{file}: wrong phrase");
+        }
+    }
+
+    #[cfg(test)]
     #[tokio::test]
     #[ignore = "requires existing local SenseVoice weights and public/synthetic PCM"]
     async fn sensevoice_wake_probe_reuses_the_dictation_model_and_returns_source_times() {
@@ -551,7 +609,7 @@ mod windows {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{prepare, preview, release, transcribe, transcribe_live};
+pub(crate) use windows::{prepare, preview, release, transcribe, transcribe_live, with_sensevoice_wake_recognizer};
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {

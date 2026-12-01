@@ -1950,6 +1950,7 @@ fn save_bounded_wake_diagnostic(embedded_session_id: u32, outcome: &'static str,
 #[cfg(target_os = "windows")]
 #[derive(Debug, Clone, Copy)]
 struct LocalWakeConfirmationDiagnosticContext {
+    multilingual: bool,
     embedded_session_id: u32,
     attempt: Option<usize>,
     source_origin_bytes: usize,
@@ -2308,6 +2309,7 @@ struct BufferedSpeakerCandidate {
     // The recognized command phrase has a separate role and never reloads or
     // invalidates that profile.
     enrollment_phrase: String,
+    multilingual: bool,
     command_phrase: String,
     voice_action: crate::voice_command::VoiceAction,
     candidate_id: u64,
@@ -2843,6 +2845,10 @@ fn collector_emitted_range_for_candidate_overlap(
 }
 
 impl BufferedSpeakerCandidate {
+    fn multilingual_command(&self) -> bool {
+        self.multilingual && self.voice_action == crate::voice_command::VoiceAction::Dictation
+    }
+
     fn select_voice_command(&mut self, detector: &crate::wake_voice_commands::VoiceCommandDetector) {
         let Some(selected) = detector.selected.as_ref() else { return; };
         if self.command_phrase == selected.phrase && self.voice_action == selected.action { return; }
@@ -3700,10 +3706,11 @@ fn terminal_inflight_confirmation_remaining_ms(_elapsed_ms: u64) -> u64 {
 /// Bytes of candidate PCM to discard before ASR for an automatic wake accept.
 /// Uses KWS/local end time when available; LocalTranscript must not force 0 —
 /// that shipped pre-wake speech ("好贵啊…开始录音，帮我看…") into the capsule.
-fn post_wake_pcm_offset_bytes(wake_end_seconds: f32, pcm_len: usize) -> usize {
+fn post_wake_pcm_offset_bytes(wake_end_seconds: f32, pcm_len: usize, multilingual: bool) -> usize {
+    let pad = if multilingual { 0.0 } else { WAKE_END_PAD_SECONDS };
     denzic_voice_activation_v1_core::pcm_offset_after_activation(
         wake_end_seconds,
-        WAKE_END_PAD_SECONDS,
+        pad,
         32_000,
         pcm_len,
         2,
@@ -3761,6 +3768,19 @@ fn refined_wake_end_seconds(
             local_endpoint_max_seconds: LOCAL_ONLY_START_ENDPOINT_MAX_SECONDS,
         },
     )
+}
+
+#[cfg(target_os = "windows")]
+fn local_confirmation_end_seconds(
+    keyword_end: f32,
+    confirmation: &LocalWakeConfirmation,
+    phrase_chars: usize,
+    multilingual: bool,
+) -> f32 {
+    if multilingual {
+        return confirmation.recovered_keyword_end_seconds.unwrap_or_default();
+    }
+    refined_wake_end_seconds(keyword_end, confirmation, phrase_chars)
 }
 
 #[cfg(target_os = "windows")]
@@ -3871,6 +3891,30 @@ fn run_local_wake_confirmation_once(
     cancelled: Option<&AtomicBool>,
 ) -> Result<LocalWakeConfirmation, String> {
     let snapshot_pcm_ms = pcm.len() / 32;
+    if context.multilingual {
+        let boosted = crate::wake_phrase::gain_normalized_pcm16(pcm);
+        let result = crate::wake_multilingual::confirm(&boosted, phrase, cancelled)?;
+        return Ok(LocalWakeConfirmation {
+            matched: result.matched,
+            phrase_relation: if result.matched {
+                crate::wake_phrase::LocalPhraseRelation::ExactStart
+            } else {
+                crate::wake_phrase::LocalPhraseRelation::Absent
+            },
+            transcript_chars: result.transcript_chars,
+            phonetic_prefix_units: 0,
+            phonetic_suffix_units: 0,
+            phonetic_best_distance: usize::MAX,
+            phonetic_best_window_start: usize::MAX,
+            inference_ms: result.inference_ms,
+            snapshot_pcm_ms,
+            recovered_keyword_end_seconds: result.keyword_end_seconds,
+            activation_text: result.activation_text,
+            source_window: context.source_origin_bytes.checked_add(pcm.len()).map(|end_bytes| {
+                LocalConfirmationCoverage { start_bytes: context.source_origin_bytes, end_bytes }
+            }),
+        });
+    }
     // Boost toward KWS/ASR training levels (min 8x): candidate PCM arrives far
     // below them, and an unboosted phrase reads as garbled Absent (session 548).
     let boosted = crate::wake_phrase::gain_normalized_pcm16(pcm);
@@ -4063,7 +4107,9 @@ fn spawn_attached_local_wake_confirmation(
         // turn a completed 0.8 s confirmation into a 5.2 s visible wake. The
         // shared boundary policy already derives a bounded phrase endpoint from
         // snapshot_pcm_ms for start-aligned local transcripts.
-        result.recovered_keyword_end_seconds = None;
+        if !context.multilingual {
+            result.recovered_keyword_end_seconds = None;
+        }
         result.inference_ms = result
             .inference_ms
             .max(started.elapsed().as_millis() as u64);
@@ -4076,11 +4122,17 @@ async fn confirm_terminal_local_windows(
     inner: &Arc<Inner>,
     pcm: &[u8],
     phrase: &str,
+    multilingual: bool,
     local_confirmation_ms: &mut u64,
     embedded_session_id: u32,
 ) -> Option<(LocalWakeConfirmation, usize, usize)> {
     let mut last = None;
-    for (confirm_pcm, origin) in terminal_local_confirmation_windows(pcm) {
+    let windows = if multilingual {
+        vec![(pcm[..pcm.len().min(3 * 32_000)].to_vec(), 0)]
+    } else {
+        terminal_local_confirmation_windows(pcm)
+    };
+    for (confirm_pcm, origin) in windows {
         let confirmation_bytes = confirm_pcm.len();
         // Between windows let the single helper finish live audio and ready
         // owner recovery work. Once the handoff expires, the ordinary
@@ -4111,6 +4163,7 @@ async fn confirm_terminal_local_windows(
                 attempt: None,
                 source_origin_bytes: origin,
                 branch: "terminal-inflight",
+                multilingual,
             },
             confirm_pcm,
             phrase.to_string(),

@@ -134,9 +134,10 @@ fn continue_keyword_search_after_conflict(candidate: &mut BufferedSpeakerCandida
     // after a later real command; this veto has no text/owner/STOP authority.
     candidate.wake_detector = None;
     let phrase = candidate.enrollment_phrase.clone();
+    let multilingual = candidate.multilingual;
     candidate.wake_detector_init = Some(tauri::async_runtime::spawn_blocking(move ||
-        crate::wake_voice_commands::VoiceCommandDetector::new(&phrase,
-            Some(crate::voice_command::DEFAULT_QUESTION_PHRASE))));
+        crate::wake_voice_commands::VoiceCommandDetector::new_for_mode(&phrase,
+            Some(crate::voice_command::DEFAULT_QUESTION_PHRASE), multilingual)));
     candidate.kws_stream_origin_bytes = end;
     candidate.kws_fed_bytes = end;
     candidate.kws_first_hit_at = None;

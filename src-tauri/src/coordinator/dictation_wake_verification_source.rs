@@ -337,6 +337,26 @@ impl CompleteLocalWakeIntent {
         self.activation_text
     }
 
+    /// The old text proof cannot be reused after a front crop, but the exact
+    /// retained portion of its confirmed audio can establish a new proof.
+    fn cropped_wake_replay_source(
+        self,
+        retained: crate::observability::CandidateRange,
+        retained_pcm: &[u8],
+    ) -> Option<crate::transcript_boundary::LocalWakeReplaySource> {
+        self.activation_text?;
+        if retained.start <= self.range.start || retained.start >= self.range.end
+            || self.range.end > retained.end
+        {
+            return None;
+        }
+        let bytes = usize::try_from(self.range.end - retained.start).ok()?;
+        if bytes % 2 != 0 || bytes > 96_000 {
+            return None;
+        }
+        retained_pcm.get(..bytes).map(crate::transcript_boundary::LocalWakeReplaySource::from_pcm)
+    }
+
     fn wake_replay_source(
         self, retained_pcm: &[u8],
     ) -> Option<crate::transcript_boundary::LocalWakeReplaySource> {

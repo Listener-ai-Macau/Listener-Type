@@ -655,13 +655,14 @@ fn start_target_wake_extraction(
     };
     let pcm = candidate.pcm.clone();
     let recovery_phrase = phrase.to_string();
+    let multilingual = candidate.multilingual_command();
     candidate.target_wake_extraction_task = Some(WakeRecoveryTask::spawn_cancellable(
         move |cancelled| crate::asr::target_speaker_extraction::extract_enrolled_owner_wake_candidate_cancellable(
             &pcm, embedding, &cancelled,
         ),
         move |extracted, cancelled| async move {
             evaluate_target_wake_extraction(
-                extracted, &recovery_phrase, embedded_session_id, cancelled,
+                extracted, &recovery_phrase, multilingual, embedded_session_id, cancelled,
             ).await
         },
     ));
@@ -758,6 +759,7 @@ const fn target_wake_extraction_terminal_wait_ms(lazy_terminal_start: bool) -> u
 async fn evaluate_target_wake_extraction(
     extracted: crate::asr::target_speaker_extraction::ExtractedWakeCandidate,
     phrase: &str,
+    multilingual: bool,
     embedded_session_id: u32,
     cancelled: Arc<AtomicBool>,
 ) -> Result<EvaluatedTargetWakeExtraction, String> {
@@ -770,6 +772,7 @@ async fn evaluate_target_wake_extraction(
             attempt: None,
             source_origin_bytes: 0,
             branch: "target-extraction",
+            multilingual,
         },
         extracted.pcm.clone(),
         phrase.to_string(),
@@ -806,10 +809,11 @@ async fn evaluate_target_wake_extraction(
     let separated_owner_match = verification.enrolled_owner_matched();
     let wake_match = crate::wake_phrase::Match {
         start_seconds: None,
-        end_seconds: refined_wake_end_seconds(
+        end_seconds: local_confirmation_end_seconds(
             0.0,
             &confirmation,
             phrase.chars().count(),
+            multilingual,
         ),
         matched_keyword: None,
         origin: crate::wake_phrase::KeywordEvidenceOrigin::PrimaryDetector,

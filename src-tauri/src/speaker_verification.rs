@@ -885,6 +885,7 @@ mod platform {
         template_checked: bool,
         profile_state: VoiceProfileState,
         enrollment_phrase: Option<String>,
+        enrollment_multilingual: bool,
         enrollment_capture_started: Option<std::time::Instant>,
         enrollment_live: EnrollmentLiveState,
         runtime: Option<Arc<SpeakerRuntime>>,
@@ -2134,7 +2135,7 @@ mod platform {
         ensure_runtime_assets().map(|_| ())
     }
 
-    pub fn start_enrollment(wake_phrase: &str) -> Result<VoiceprintStatus, String> {
+    pub fn start_enrollment(wake_phrase: &str, multilingual: bool) -> Result<VoiceprintStatus, String> {
         let wake_phrase = crate::wake_phrase::normalize_configured_phrase(wake_phrase)?;
         log::info!(
             "[speaker-verification] enrollment requested for configured wake phrase={wake_phrase}"
@@ -2155,6 +2156,7 @@ mod platform {
             state.enrollment_generation = state.enrollment_generation.wrapping_add(1);
             state.last_score = None;
             state.enrollment_phrase = Some(wake_phrase.clone());
+            state.enrollment_multilingual = multilingual;
             state.enrollment_capture_started = None;
             state.enrollment_live = EnrollmentLiveState::default();
         }
@@ -2281,12 +2283,13 @@ mod platform {
 
     pub fn finish_enrollment(pcm: &[u8], wake_phrase: &str, generation: u64) -> Result<VoiceprintStatus, String> {
         let phrase = crate::wake_phrase::normalize_configured_phrase(wake_phrase)?;
-        {
+        let multilingual = {
             let state = STATE.lock();
             if !current_processing_generation(&state, &phrase, generation) {
                 return Err("这次声纹录制已取消或唤醒词已改变。".to_string());
             }
-        }
+            state.enrollment_multilingual
+        };
         let features_error = |message| (EnrollmentFailureStage::Features, message);
         let capture_error = |message| (EnrollmentFailureStage::Capture, message);
         let result: Result<SpeakerTemplate, (EnrollmentFailureStage, String)> = (|| {
@@ -2299,7 +2302,14 @@ mod platform {
                 .iter()
                 .enumerate()
             {
-                crate::wake_phrase::calibrate(step_pcm, &phrase).map_err(|_| {
+                let recognized = if multilingual {
+                    crate::wake_multilingual::confirm(step_pcm, &phrase, None).and_then(|result| {
+                        result.matched.then_some(()).ok_or_else(|| "wake phrase absent".into())
+                    })
+                } else {
+                    crate::wake_phrase::calibrate(step_pcm, &phrase).map(|_| ())
+                };
+                recognized.map_err(|_| {
                     (EnrollmentFailureStage::Phrase, format!(
                         "第 {} 次没有识别到“{}”，请按每一步提示清晰重录。",
                         index + 1,
@@ -2944,10 +2954,11 @@ mod platform {
     pub fn invalidate_for_phrase_change(
         previous_phrase: &str,
         next_phrase: &str,
+        mode_changed: bool,
     ) -> Result<(), String> {
         let previous = crate::wake_phrase::normalize_configured_phrase(previous_phrase)?;
         let next = crate::wake_phrase::normalize_configured_phrase(next_phrase)?;
-        if previous == next {
+        if previous == next && !mode_changed {
             return Ok(());
         }
         let mut state = STATE.lock();
@@ -5151,7 +5162,7 @@ pub fn enrollment_should_process() -> bool {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn start_enrollment(_wake_phrase: &str) -> Result<VoiceprintStatus, String> {
+pub fn start_enrollment(_wake_phrase: &str, _multilingual: bool) -> Result<VoiceprintStatus, String> {
     Err("voiceprint enrollment is currently available on Windows only".into())
 }
 
@@ -5239,6 +5250,7 @@ pub fn status_for_phrase(_wake_phrase: &str) -> VoiceprintStatus {
 pub fn invalidate_for_phrase_change(
     _previous_phrase: &str,
     _next_phrase: &str,
+    _mode_changed: bool,
 ) -> Result<(), String> {
     Ok(())
 }

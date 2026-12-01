@@ -80,6 +80,7 @@ mod device_layouts;
 mod saved_text_drafts;
 mod unicode_keystroke;
 mod wake_phrase;
+mod wake_multilingual;
 mod windows_ime_ipc;
 mod windows_ime_profile;
 mod windows_ime_protocol;
@@ -853,7 +854,9 @@ pub fn run() {
             crate::asr::content_recovery_assets::prepare_for_preferences(
                 &coordinator.prefs().get(),
             );
-            let wake_phrase = coordinator.prefs().get().voice_wake_phrase;
+            let wake_preferences = coordinator.prefs().get();
+            let wake_phrase = wake_preferences.voice_wake_phrase;
+            let wake_multilingual = wake_preferences.voice_wake_multilingual;
             #[cfg(all(target_os = "windows", feature = "target-speaker-extraction"))]
             let needs_target_extraction = !coordinator.prefs().get().owner_activity_only;
             std::thread::Builder::new()
@@ -869,7 +872,11 @@ pub fn run() {
                             crate::speaker_verification::prepare_for_phrase(&speaker_phrase)
                         })
                     });
-                    let wake_result = crate::wake_phrase::prepare(&wake_phrase);
+                    let wake_result = if wake_multilingual {
+                        crate::wake_phrase::prepare(crate::voice_command::DEFAULT_QUESTION_PHRASE)
+                    } else {
+                        crate::wake_phrase::prepare(&wake_phrase)
+                    };
                     let speaker_result = match speaker_prepare {
                         Some(handle) => handle
                             .join()

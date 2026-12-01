@@ -59,7 +59,7 @@ with sync_playwright() as playwright:
             chrome = control.evaluate('(element) => getComputedStyle(element).borderRadius')
             page.get_by_title('Close', exact=True).click()
 
-            page.get_by_role('button', name='Chinese ↔ English on this PC', exact=True).click()
+            page.get_by_role('button', name='Offline translation on this PC', exact=True).click()
             workspace = page.locator('dialog.ol-style-trial[open]')
             expect(workspace).to_be_visible()
             source = workspace.get_by_role('combobox', name='Original language', exact=True)

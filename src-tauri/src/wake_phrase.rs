@@ -73,27 +73,7 @@ impl Match {
 }
 
 pub fn normalize_configured_phrase(phrase: &str) -> Result<String, String> {
-    let normalized = phrase
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect::<String>();
-    let count = normalized.chars().count();
-    if !(1..=16).contains(&count) {
-        return Err("唤醒词应为 1 到 16 个汉字".to_string());
-    }
-    let is_cjk = |ch: char| {
-        matches!(
-            ch,
-            '\u{3400}'..='\u{4dbf}'
-                | '\u{4e00}'..='\u{9fff}'
-                | '\u{f900}'..='\u{faff}'
-                | '\u{20000}'..='\u{2fa1f}'
-        )
-    };
-    if !normalized.chars().all(is_cjk) {
-        return Err("当前唤醒词仅支持中文汉字".to_string());
-    }
-    Ok(normalized)
+    crate::wake_multilingual::normalize(phrase)
 }
 
 const MAX_KEYWORD_DETECTION_LOOKBACK_SECONDS: f32 = 0.8;

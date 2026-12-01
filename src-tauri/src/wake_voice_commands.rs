@@ -80,7 +80,7 @@ mod tests {
 }
 
 pub(crate) struct VoiceCommandDetector {
-    primary: StreamingDetector,
+    primary: Option<StreamingDetector>,
     question: Option<StreamingDetector>,
     dictation_phrase: String,
     lexicon: Option<VoiceCommandLexicon>,
@@ -90,16 +90,29 @@ pub(crate) struct VoiceCommandDetector {
 
 impl VoiceCommandDetector {
     pub(crate) fn new(dictation: &str, question: Option<&str>) -> Result<Self, String> {
-        let dictation_phrase = crate::wake_phrase::normalize_configured_phrase(dictation)?;
-        let primary = StreamingDetector::new(&dictation_phrase)?;
+        Self::new_for_mode(dictation, question, false)
+    }
+
+    pub(crate) fn new_for_mode(
+        dictation: &str,
+        question: Option<&str>,
+        multilingual: bool,
+    ) -> Result<Self, String> {
+        let dictation_phrase = crate::wake_multilingual::validate(dictation, multilingual)?;
+        let primary = (!multilingual).then(|| StreamingDetector::new(&dictation_phrase)).transpose()?;
         let mut detector = Self { primary, question: None, dictation_phrase,
             lexicon: None, question_unavailable: None, selected: None };
         if let Some(question) = question {
             let setup = crate::wake_phrase::normalize_configured_phrase(question)
                 .and_then(|question| VoiceCommandLexicon::from_normalized(
                     detector.dictation_phrase.clone(), question))
-                .and_then(|lexicon| detector.primary.fork_strict_for_phrase(
-                    lexicon.phrase(VoiceAction::Question)).map(|stream| (lexicon, stream)));
+                .and_then(|lexicon| {
+                    let phrase = lexicon.phrase(VoiceAction::Question);
+                    match &detector.primary {
+                        Some(primary) => primary.fork_strict_for_phrase(phrase),
+                        None => StreamingDetector::new_strict(phrase),
+                    }.map(|stream| (lexicon, stream))
+                });
             match setup {
                 Ok((lexicon, stream)) => { detector.lexicon = Some(lexicon); detector.question = Some(stream); }
                 Err(error) => detector.question_unavailable = Some(error),
@@ -111,7 +124,7 @@ impl VoiceCommandDetector {
     pub(crate) fn accept_pcm(&mut self, pcm: &[u8]) -> Result<Option<Match>, String> {
         // Continue the old primary/complete stream even after a recall hit;
         // stopping it early would lose its later complete-keyword boundary.
-        let primary = self.primary.accept_pcm(pcm)?;
+        let primary = self.primary.as_mut().map(|stream| stream.accept_pcm(pcm)).transpose()?.flatten();
         let question = match self.question.as_mut() {
             Some(stream) => stream.accept_pcm(pcm)?,
             None => None,
@@ -122,7 +135,7 @@ impl VoiceCommandDetector {
     }
 
     pub(crate) fn finish(&mut self) -> Result<Option<Match>, String> {
-        let primary = self.primary.finish()?;
+        let primary = self.primary.as_mut().map(StreamingDetector::finish).transpose()?.flatten();
         let question = match self.question.as_mut() {
             Some(stream) => stream.finish()?,
             None => None,

@@ -1824,7 +1824,7 @@ fn diagnostic_stage2_captured_pcm_once() {
         let input = &pcm[start..end];
         let boosted = crate::wake_phrase::gain_normalized_pcm16(input);
         let confirmation = super::run_local_wake_confirmation_once(
-            super::LocalWakeConfirmationDiagnosticContext {
+            super::LocalWakeConfirmationDiagnosticContext { multilingual: false,
                 embedded_session_id: session_id,
                 attempt: Some(attempt + 1),
                 source_origin_bytes: start,
@@ -1997,7 +1997,7 @@ fn diagnostic_source_capture_gain_boundary_once() {
     // One source confirmation through the exact production wrapper: the only
     // difference from source_raw is gain_normalized_pcm16 before the helper.
     let source_gain = super::run_local_wake_confirmation_once(
-        super::LocalWakeConfirmationDiagnosticContext {
+        super::LocalWakeConfirmationDiagnosticContext { multilingual: false,
             embedded_session_id: session_id,
             attempt: Some(1),
             source_origin_bytes: source_start,
@@ -15491,7 +15491,7 @@ fn automatic_start_never_bypasses_hidden_candidate_gate() {
         .map(|offset| mark_hidden + offset)
         .expect("wake detector init after hidden ACTIVE mark");
     let wake_window = &source[wake_init..wake_init + 1200.min(source.len() - wake_init)];
-    assert!(wake_window.contains("crate::wake_voice_commands::VoiceCommandDetector::new("));
+    assert!(wake_window.contains("crate::wake_voice_commands::VoiceCommandDetector::new_for_mode("));
     let command_detector = include_str!("../wake_voice_commands.rs");
     let primary_setup = command_detector.split("impl VoiceCommandDetector {").nth(1)
         .expect("voice command detector implementation")
@@ -17006,9 +17006,9 @@ fn automatic_wake_keeps_exact_keyword_segment_but_bounds_local_transcript_fallba
     // does not begin halfway through the wake phrase and swallow the first body
     // words. Local-transcript recovery has no start boundary and must retain
     // only the historical bounded tail.
-    assert_eq!(super::post_wake_pcm_offset_bytes(0.0, 32_000), 0);
+    assert_eq!(super::post_wake_pcm_offset_bytes(0.0, 32_000, false), 0);
     assert_eq!(
-        super::post_wake_pcm_offset_bytes(10.24, 400_000),
+        super::post_wake_pcm_offset_bytes(10.24, 400_000, false),
         ((10.24_f32 + 0.12) * 32_000.0) as usize
     );
     assert_eq!(
@@ -17056,7 +17056,7 @@ fn exact_phrase_only_local_confirmation_refines_late_keyword_boundary() {
     };
     let refined = super::refined_wake_end_seconds(1.915, &confirmation, 4);
     assert!((refined - 2.655).abs() < 0.001);
-    assert_eq!(super::post_wake_pcm_offset_bytes(refined, 98_400), 88_800);
+    assert_eq!(super::post_wake_pcm_offset_bytes(refined, 98_400, false), 88_800);
 
     let with_body = super::LocalWakeConfirmation {
         transcript_chars: 11,
@@ -22111,7 +22111,7 @@ fn recorded_recall_intent_saved_inputs() {
         let input_range = super::terminal_local_confirmation_candidate_range(source, origin, input.len());
         let result = tauri::async_runtime::block_on(super::spawn_local_wake_confirmation(
             &coordinator.inner,
-            super::LocalWakeConfirmationDiagnosticContext {
+            super::LocalWakeConfirmationDiagnosticContext { multilingual: false,
                 embedded_session_id: 0, attempt: None, source_origin_bytes: origin, branch: "recorded-recall-diagnostic",
             }, input.to_vec(), phrase.to_owned(), true,
         )).unwrap().unwrap();

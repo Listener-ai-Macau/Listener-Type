@@ -1309,6 +1309,8 @@ pub struct UserPreferences {
     /// 自动录音的本地唤醒词。
     #[serde(default = "default_voice_wake_phrase")]
     pub voice_wake_phrase: String,
+    #[serde(default)]
+    pub voice_wake_multilingual: bool,
     /// Windows / Linux 的模拟粘贴键。macOS 走 AX 直写不受影响。详见 issue #360：
     /// kitty 等 Linux 终端不接受 Ctrl+V，只能配 Ctrl+Shift+V。默认 CtrlV 与历史
     /// 行为一致，不破坏既有用户。
@@ -1620,6 +1622,8 @@ struct UserPreferencesWire {
     #[serde(default = "default_voice_wake_phrase")]
     voice_wake_phrase: String,
     #[serde(default)]
+    voice_wake_multilingual: bool,
+    #[serde(default)]
     paste_shortcut: PasteShortcut,
     allow_non_tsf_insertion_fallback: bool,
     working_languages: Vec<String>,
@@ -1750,6 +1754,7 @@ impl Default for UserPreferencesWire {
             send_key_after_dictation: prefs.send_key_after_dictation,
             post_dictation_key: prefs.post_dictation_key,
             voice_wake_phrase: prefs.voice_wake_phrase,
+            voice_wake_multilingual: prefs.voice_wake_multilingual,
             paste_shortcut: prefs.paste_shortcut,
             allow_non_tsf_insertion_fallback: prefs.allow_non_tsf_insertion_fallback,
             working_languages: prefs.working_languages,
@@ -1952,6 +1957,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             remove_filler_words_default_migrated: true,
             send_key_after_dictation: wire.send_key_after_dictation,
             post_dictation_key: wire.post_dictation_key,
+            voice_wake_multilingual: wire.voice_wake_multilingual,
             voice_wake_phrase: if wire.voice_wake_phrase.trim().is_empty() {
                 default_voice_wake_phrase()
             } else {
@@ -2411,6 +2417,7 @@ impl Default for UserPreferences {
             send_key_after_dictation: false,
             post_dictation_key: PostDictationKey::default(),
             voice_wake_phrase: default_voice_wake_phrase(),
+            voice_wake_multilingual: false,
             paste_shortcut: PasteShortcut::default(),
             allow_non_tsf_insertion_fallback: true,
             working_languages: default_working_languages(),

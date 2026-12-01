@@ -461,12 +461,14 @@ async fn resolve_first_local_wake_revision(
         let slot = inner.embedded_audio_automatic_wake_guard.lock();
         let Some(guard) = slot.as_ref().filter(|guard| guard.session_id == owner
             && !guard.stop_requested) else { return Settled };
-        if local_device_phrase_body(first_phrase, Some(guard)) != Err("verified_wake_revision_conflict") {
-            return Settled;
-        }
-        let Some(proof) = guard.local_activation_text.filter(|proof| proof.needs_wake_only_replay())
-        else { return Settled };
         let Some(source) = guard.local_wake_replay else { return Settled };
+        let body = local_device_phrase_body(first_phrase, Some(guard));
+        let proof = guard.local_activation_text;
+        let needs_replay = match proof {
+            Some(proof) => proof.needs_wake_only_replay() && body == Err("verified_wake_revision_conflict"),
+            None => body == Err("wake_boundary_unmapped"),
+        };
+        if !needs_replay { return Settled; }
         (proof, source, guard.phrase.clone())
     };
     let Some(pcm) = capture.asr.initial_pcm(source.pcm_bytes) else { return Pending };
@@ -482,10 +484,13 @@ async fn resolve_first_local_wake_revision(
     ).await else {
         return Pending;
     };
-    let upgraded = proof.with_replayed_prefix(&command, &replay);
+    let upgraded = match proof {
+        Some(proof) => proof.with_replayed_prefix(&command, &replay),
+        None => crate::transcript_boundary::LocalActivationTextEvidence::from_verifier_text(&replay, &command),
+    };
     if finish_local_wake_replay(inner, owner, proof, source, upgraded) {
         if upgraded.is_some() {
-            log::info!("[local-dictation] wake spelling replay cached session_id={owner}");
+            log::info!("[local-dictation] wake replay cached session_id={owner} retained_origin={}", proof.is_none());
         } else {
             log::info!("[local-dictation] wake replay provided no revised prefix session_id={owner}");
         }
@@ -496,7 +501,7 @@ async fn resolve_first_local_wake_revision(
 fn finish_local_wake_replay(
     inner: &Arc<Inner>,
     owner: SessionId,
-    proof: crate::transcript_boundary::LocalActivationTextEvidence,
+    proof: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
     source: crate::transcript_boundary::LocalWakeReplaySource,
     upgraded: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
 ) -> bool {
@@ -504,7 +509,7 @@ fn finish_local_wake_replay(
     // contain only the command; a later phrase can use the same spelling.
     let mut slot = inner.embedded_audio_automatic_wake_guard.lock();
     let Some(guard) = slot.as_mut().filter(|guard| guard.session_id == owner
-        && !guard.stop_requested && guard.local_activation_text == Some(proof)
+        && !guard.stop_requested && guard.local_activation_text == proof
         && guard.local_wake_replay == Some(source))
     else { return false };
     guard.local_wake_replay = None;
@@ -1344,6 +1349,30 @@ mod local_microphone_tests {
     }
 
     #[test]
+    fn retained_wake_replay_unlocks_the_real_body_and_preserves_later_mentions() {
+        use crate::transcript_boundary::{LocalActivationTextEvidence, LocalWakeReplaySource};
+
+        let coordinator = crate::coordinator::Coordinator::new();
+        let inner = &coordinator.inner;
+        let owner = SessionId::new_v4();
+        let source = LocalWakeReplaySource::from_pcm(&[2, 0, 3, 0]);
+        let phrase = "前面一句，开始录音，正文可以再提开始录音。";
+        arm_automatic_wake_text_guard(inner, owner, "开始录音".into(), 0);
+        {
+            let mut slot = inner.embedded_audio_automatic_wake_guard.lock();
+            let guard = slot.as_mut().unwrap();
+            guard.local_wake_replay = Some(source);
+            assert_eq!(local_device_phrase_body(phrase, Some(guard)), Err("wake_boundary_unmapped"));
+        }
+        let proof = LocalActivationTextEvidence::from_verifier_text("前面一句，开始录音。", "开始录音");
+        assert!(proof.is_some());
+        assert!(!finish_local_wake_replay(inner, SessionId::new_v4(), None, source, proof));
+        assert!(finish_local_wake_replay(inner, owner, None, source, proof));
+        assert_eq!(pause_early_display_text(inner, owner, phrase).as_deref(), Some("正文可以再提开始录音。"));
+        assert!(resolve_automatic_wake_text(inner, owner, phrase, false).activation_resolved);
+    }
+
+    #[test]
     fn leading_wake_revision_needs_the_verified_body_and_wake_head() {
         use crate::transcript_boundary::LocalActivationTextEvidence;
 
@@ -1443,10 +1472,10 @@ mod local_microphone_tests {
 
         assert_eq!(admit_local_device_phrase(inner, owner, true, "开始陆营。"), Err("wake_prefix_or_body"));
         let different_pcm = LocalWakeReplaySource::from_pcm(&[0, 1, 2, 4]);
-        assert!(!finish_local_wake_replay(inner, SessionId::new_v4(), proof, source, Some(replay)));
-        assert!(!finish_local_wake_replay(inner, owner, proof, different_pcm, Some(replay)));
-        assert!(finish_local_wake_replay(inner, owner, proof, source, Some(replay)));
-        assert!(!finish_local_wake_replay(inner, owner, proof, source, Some(replay)));
+        assert!(!finish_local_wake_replay(inner, SessionId::new_v4(), Some(proof), source, Some(replay)));
+        assert!(!finish_local_wake_replay(inner, owner, Some(proof), different_pcm, Some(replay)));
+        assert!(finish_local_wake_replay(inner, owner, Some(proof), source, Some(replay)));
+        assert!(!finish_local_wake_replay(inner, owner, Some(proof), source, Some(replay)));
         assert_eq!(admit_local_device_phrase(inner, owner, true, "开始陆营。"), Err("wake_prefix_or_body"));
         let next = "开始陆营，随后记下这次会议的末词。";
         let expected = "随后记下这次会议的末词。";
@@ -1463,7 +1492,7 @@ mod local_microphone_tests {
             guard.local_wake_replay = Some(source);
             guard.stop_requested = true;
         }
-        assert!(!finish_local_wake_replay(inner, next_owner, proof, source, Some(replay)));
+        assert!(!finish_local_wake_replay(inner, next_owner, Some(proof), source, Some(replay)));
     }
 
     #[test]

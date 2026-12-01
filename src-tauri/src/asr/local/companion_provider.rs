@@ -180,12 +180,10 @@ impl CompanionDictationAsr {
         let tail = pcm;
         let result = self.transcribe_final_pcm(tail, audio_timeout).await;
         if verified_extension {
-            let reviewed = if matches!(&result, Ok(decoded)
-                if crate::transcript_boundary::content_key(&decoded.text).is_empty())
-            {
-                self.tail_recovery.finish(delivered, end, captured, coverage_deadline).await
-            } else {
-                None
+            let reviewed = match &result {
+                Ok(decoded) => self.tail_recovery.finish(delivered, end, captured, coverage_deadline).await
+                    .filter(|reviewed| reviewed_tail_extends_decode(&decoded.text, reviewed)),
+                Err(_) => None,
             };
             self.tail_recovery.retire();
             if let Some(tail) = reviewed {
@@ -260,6 +258,25 @@ impl CompanionDictationAsr {
         self.tail_recovery.retire();
         *self.buffer.lock() = LocalCaptureAudio::Released;
     }
+}
+
+/// The owner-verified review may extend a non-empty partial tail. Require
+/// the entire ordinary decode as a prefix so different speech cannot replace
+/// the final body or be appended twice.
+fn reviewed_tail_extends_decode(decoded: &str, reviewed: &str) -> bool {
+    let decoded = crate::transcript_boundary::content_key(decoded);
+    let reviewed = crate::transcript_boundary::content_key(reviewed);
+    reviewed.len() > decoded.len() && reviewed.starts_with(&decoded)
+}
+
+#[cfg(test)]
+#[test]
+fn reviewed_local_tail_can_complete_partial_decode_without_repeating_it() {
+    assert!(reviewed_tail_extends_decode("请确认，", "请确认最终排期。"));
+    assert!(reviewed_tail_extends_decode("", "请确认最终排期。"));
+    assert!(!reviewed_tail_extends_decode("请确认。", "请确认"));
+    assert!(!reviewed_tail_extends_decode("请拒绝。", "请确认最终排期。"));
+    assert!(!reviewed_tail_extends_decode("请确认。", "。"));
 }
 
 fn finish_local_tail(

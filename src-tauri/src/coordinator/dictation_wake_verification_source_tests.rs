@@ -23,6 +23,33 @@ fn local_activation_text_stays_bound_to_the_decoder_pcm_origin() {
     assert!(interior.text_for_retained_audio(CandidateRange { start: 0, end: 100_384 }).is_none());
 }
 
+#[test]
+fn live_wake_crop_replays_only_the_retained_prefix_of_the_confirmed_window() {
+    use crate::observability::CandidateRange;
+    use crate::transcript_boundary::LocalActivationTextEvidence;
+
+    // 357 incident geometry: the wake verifier started before the keyword,
+    // while the accepted desktop session kept PCM from byte 30144 onward.
+    let proof = CompleteLocalWakeIntent {
+        range: CandidateRange { start: 0, end: 100_928 },
+        activation_text: LocalActivationTextEvidence::from_verifier_text(
+            "你看一下，开始录音。", "开始录音",
+        ),
+    };
+    let retained = CandidateRange { start: 30_144, end: 105_824 };
+    let pcm = vec![1u8; (retained.end - retained.start) as usize];
+    assert!(proof.text_for_retained_audio(retained).is_none());
+    let replay = proof.cropped_wake_replay_source(retained, &pcm).unwrap();
+    assert_eq!(replay.pcm_bytes, 70_784);
+    assert!(replay.matches(&pcm[..70_784]));
+    assert!(!replay.matches(&[0; 70_784]));
+    assert!(proof.cropped_wake_replay_source(
+        CandidateRange { start: 30_144, end: 90_000 }, &pcm,
+    ).is_none());
+    assert!(CompleteLocalWakeIntent { activation_text: None, ..proof }
+        .cropped_wake_replay_source(retained, &pcm).is_none());
+}
+
 fn fact(start: u64, end: u64) -> crate::observability::CandidateSourceRunFact {
     let emitted = crate::embedded_audio::StreamingPcmRange { start, end };
     crate::observability::CandidateSourceRunFact {

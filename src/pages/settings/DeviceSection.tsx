@@ -1,3 +1,4 @@
+import { normalizeWakePhraseInput, WakePhraseMode } from './WakePhraseMode';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -459,6 +460,7 @@ function DeviceFirmwareSettingsCard({ onSelectedChange, onRead, connectionIssue,
   const [voiceprintWizardOpen, setVoiceprintWizardOpen] = useState(false);
   const [voiceprintEnrollmentAttempted, setVoiceprintEnrollmentAttempted] = useState(false);
   const [wakePhraseDraft, setWakePhraseDraft] = useState('');
+  const [wakeMultilingual, setWakeMultilingual] = useState(false);
   const [wakePhraseBusy, setWakePhraseBusy] = useState(false);
   const [wakePhraseError, setWakePhraseError] = useState<string | null>(null);
   const voiceprintCaptureActive = ['preparing', 'armed', 'capturing', 'processing']
@@ -488,18 +490,22 @@ function DeviceFirmwareSettingsCard({ onSelectedChange, onRead, connectionIssue,
   useEffect(() => {
     if (prefs) {
       setWakePhraseDraft(prefs.voiceWakePhrase);
+      setWakeMultilingual(prefs.voiceWakeMultilingual);
     }
-  }, [prefs?.voiceWakePhrase]);
+  }, [prefs?.voiceWakePhrase, prefs?.voiceWakeMultilingual]);
+  const normalizedWakePhrase = normalizeWakePhraseInput(wakePhraseDraft);
+  const wakePhraseChanged = normalizedWakePhrase !== prefs?.voiceWakePhrase || wakeMultilingual !== prefs?.voiceWakeMultilingual;
 
   const commitWakePhrase = async () => {
     if (!prefs || wakePhraseBusy || voiceprintCaptureActive) return;
-    const normalizedPhrase = wakePhraseDraft.replace(/\s/g, '');
+    if (!normalizedWakePhrase || !wakePhraseChanged) return;
     setWakePhraseBusy(true);
     setWakePhraseError(null);
     try {
       await savePrefs(current => ({
         ...current,
-        voiceWakePhrase: normalizedPhrase,
+        voiceWakePhrase: normalizedWakePhrase,
+        voiceWakeMultilingual: wakeMultilingual,
       }));
       await refreshVoiceprint();
     } catch (error) {
@@ -867,9 +873,12 @@ function DeviceFirmwareSettingsCard({ onSelectedChange, onRead, connectionIssue,
             </SettingRow>
             <SettingRow
               label={t('settings.recording.wakePhraseLabel', '唤醒词')}
-              desc={t('settings.recording.wakePhraseDesc', '可自定义中文唤醒词；修改后需要重新录制声纹。')}
+              desc={t(detectOS() === 'win'
+                ? 'settings.recording.wakePhraseDesc' : 'settings.recording.microphoneWakePhraseDesc')}
             >
               <div className="ol-wake-phrase-control">
+                {detectOS() === 'win' && <WakePhraseMode multilingual={wakeMultilingual}
+                  disabled={controlsDisabled || wakePhraseBusy || voiceprintCaptureActive} onChange={setWakeMultilingual} />}
                 <div className="ol-wake-phrase-editor">
                   <input
                     value={wakePhraseDraft}
@@ -883,7 +892,7 @@ function DeviceFirmwareSettingsCard({ onSelectedChange, onRead, connectionIssue,
                         void commitWakePhrase();
                       }
                     }}
-                    maxLength={16}
+                    maxLength={wakeMultilingual ? 64 : 16}
                     disabled={controlsDisabled || wakePhraseBusy || voiceprintCaptureActive}
                     aria-label={t('settings.recording.wakePhraseLabel', '唤醒词')}
                     style={{ ...inputStyle, width: '100%', boxSizing: 'border-box' }}
@@ -896,7 +905,7 @@ function DeviceFirmwareSettingsCard({ onSelectedChange, onRead, connectionIssue,
                       controlsDisabled
                       || wakePhraseBusy
                       || voiceprintCaptureActive
-                      || wakePhraseDraft.replace(/\s/g, '') === prefs.voiceWakePhrase
+                      || !normalizedWakePhrase || !wakePhraseChanged
                     }
                     onClick={() => void commitWakePhrase()}
                     style={{ justifyContent: 'center', whiteSpace: 'nowrap' }}
@@ -911,7 +920,7 @@ function DeviceFirmwareSettingsCard({ onSelectedChange, onRead, connectionIssue,
                     variant={voiceprint?.enrolled ? 'ghost' : 'blue'}
                     size="sm"
                     icon="mic"
-                    disabled={voiceprintBusy || !voiceprint?.available || voiceprintCaptureActive || wakePhraseDraft.replace(/\s/g, '') !== prefs.voiceWakePhrase}
+                    disabled={voiceprintBusy || !voiceprint?.available || voiceprintCaptureActive || wakePhraseChanged}
                     onClick={() => {
                       setVoiceprintEnrollmentAttempted(false);
                       setVoiceprintWizardOpen(true);

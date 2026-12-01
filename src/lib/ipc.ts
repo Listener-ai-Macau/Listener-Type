@@ -228,6 +228,7 @@ let mockSettings: UserPreferences = {
   sendKeyAfterDictation: false,
   postDictationKey: 'enter',
   voiceWakePhrase: '开始录音',
+  voiceWakeMultilingual: false,
   pasteShortcut: 'ctrlV',
   allowNonTsfInsertionFallback: true,
   workingLanguages: ['简体中文'],

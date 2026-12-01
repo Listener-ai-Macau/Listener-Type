@@ -125,9 +125,9 @@ pub fn get_voiceprint_status(
 pub async fn start_voiceprint_enrollment(
     coord: CoordinatorState<'_>,
 ) -> Result<crate::speaker_verification::VoiceprintStatus, String> {
-    let wake_phrase = coord.prefs().get().voice_wake_phrase;
+    let prefs = coord.prefs().get();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::speaker_verification::start_enrollment(&wake_phrase)
+        crate::speaker_verification::start_enrollment(&prefs.voice_wake_phrase, prefs.voice_wake_multilingual)
     })
     .await
     .map_err(|err| format!("声纹登记任务失败: {err}"))?
@@ -582,17 +582,24 @@ pub fn set_settings(
     let _settings_guard = settings_update_lock().lock();
     let previous_prefs = coord.prefs().get();
     let previous_wake_phrase =
-        crate::wake_phrase::normalize_configured_phrase(&previous_prefs.voice_wake_phrase)?;
+        crate::wake_multilingual::validate(&previous_prefs.voice_wake_phrase, previous_prefs.voice_wake_multilingual)?;
     let next_wake_phrase =
-        crate::wake_phrase::normalize_configured_phrase(&prefs.voice_wake_phrase)?;
-    let wake_phrase_changed = previous_wake_phrase != next_wake_phrase;
+        crate::wake_multilingual::validate(&prefs.voice_wake_phrase, prefs.voice_wake_multilingual)?;
+    let mode_changed = prefs.voice_wake_multilingual != previous_prefs.voice_wake_multilingual;
     prefs.voice_wake_phrase = next_wake_phrase.clone();
-    if wake_phrase_changed {
+    if previous_wake_phrase != next_wake_phrase || mode_changed {
         #[cfg(target_os = "windows")]
-        crate::wake_phrase::prepare(&next_wake_phrase)?;
+        if prefs.voice_wake_multilingual {
+            if !crate::asr::local::companion_models::sensevoice_wake_ready() {
+                return Err("请先在本地语音识别设置中下载 SenseVoice。".into());
+            }
+        } else {
+            crate::wake_phrase::prepare(&next_wake_phrase)?;
+        }
         crate::speaker_verification::invalidate_for_phrase_change(
             &previous_wake_phrase,
             &next_wake_phrase,
+            mode_changed,
         )?;
     }
     if !prefs.dictation_input_source_user_overridden {

@@ -15,6 +15,7 @@ struct Config {
     enabled: bool,
     device: String,
     phrase: String,
+    multilingual: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -289,6 +290,7 @@ impl Runtime {
                 && prefs.dictation_input_source == DictationInputSource::Microphone,
             device: prefs.microphone_device_name,
             phrase: prefs.voice_wake_phrase,
+            multilingual: prefs.voice_wake_multilingual,
         };
         let idle = inner.state.lock().phase == SessionPhase::Idle
             && inner.qa_state.lock().phase == super::qa::QaPhase::Idle
@@ -353,9 +355,15 @@ impl Runtime {
                 return Err("microphone_permission_denied".to_string());
             }
             crate::speaker_verification::prepare_runtime_assets()?;
-            crate::asr::local::wake_helper::preload()?;
-            let detector =
-                crate::wake_phrase::StreamingDetector::new_strict(&config_for_start.phrase)?;
+            let detector = if config_for_start.multilingual {
+                if !crate::asr::local::companion_models::sensevoice_wake_ready() {
+                    return Err("请先在本地语音识别设置中下载 SenseVoice。".into());
+                }
+                WakeDetector::Speech(crate::wake_multilingual::SpeechGate::new()?)
+            } else {
+                crate::asr::local::wake_helper::preload()?;
+                WakeDetector::Mandarin(crate::wake_phrase::StreamingDetector::new_strict(&config_for_start.phrase)?)
+            };
             let (sender, receiver) = mpsc::sync_channel(8);
             let ingress = Arc::new(Ingress {
                 buffer: Mutex::new(WakeBuffer::default()),
@@ -531,6 +539,11 @@ fn verify_confirmed_owner(
     }
 }
 
+enum WakeDetector {
+    Mandarin(crate::wake_phrase::StreamingDetector),
+    Speech(crate::wake_multilingual::SpeechGate),
+}
+
 fn run_detector(
     inner: Weak<Inner>,
     runtime: Arc<Runtime>,
@@ -538,10 +551,16 @@ fn run_detector(
     phrase: String,
     ingress: Arc<Ingress>,
     cancel: Arc<AtomicBool>,
-    detector: crate::wake_phrase::StreamingDetector,
+    detector: WakeDetector,
     receiver: Receiver<Chunk>,
 ) {
-    let mut decoder = Decoder::new(detector, phrase.clone());
+    let mut decoder = match detector {
+        WakeDetector::Mandarin(detector) => Decoder::new(detector, phrase.clone()),
+        WakeDetector::Speech(gate) => {
+            run_multilingual_detector(inner, runtime, token, &phrase, ingress, cancel, gate, receiver);
+            return;
+        }
+    };
     while !cancel.load(Ordering::SeqCst) {
         let chunk = match receiver.recv_timeout(Duration::from_millis(250)) {
             Ok(chunk) => chunk,
@@ -607,51 +626,112 @@ fn run_detector(
             runtime.reject_candidate(token);
             break;
         }
-        if cancel.load(Ordering::SeqCst) {
-            break;
-        }
-        let owner_allowed = verify_confirmed_owner(
-            &ingress,
-            &cancel,
-            candidate_start,
-            candidate,
-            local_relation,
-            |pcm| crate::speaker_verification::verify(pcm, &phrase),
-        );
-        if cancel.load(Ordering::SeqCst) {
-            break;
-        }
-        let Some(inner) = inner.upgrade() else {
-            break;
+        promote_candidate(&inner, &runtime, token, &phrase, &ingress, &cancel,
+            candidate_start, keyword_end, candidate, local_relation);
+        break;
+    }
+}
+
+fn run_multilingual_detector(
+    inner: Weak<Inner>,
+    runtime: Arc<Runtime>,
+    token: u64,
+    phrase: &str,
+    ingress: Arc<Ingress>,
+    cancel: Arc<AtomicBool>,
+    mut gate: crate::wake_multilingual::SpeechGate,
+    receiver: Receiver<Chunk>,
+) {
+    while !cancel.load(Ordering::Acquire) {
+        let chunk = match receiver.recv_timeout(Duration::from_millis(250)) {
+            Ok(chunk) => chunk,
+            Err(mpsc::RecvTimeoutError::Timeout) if inner.strong_count() != 0 => continue,
+            Err(_) => break,
         };
-        if !owner_allowed {
-            log::info!(
-                "[microphone-wake] keyword rejected by existing voiceprint gate generation={token}"
-            );
-            runtime.reject_candidate(token);
-            break;
-        }
-        let valid = {
-            let mut data = runtime.data.lock();
-            if data.generation != token {
-                false
-            } else if let Some(capture) = data.capture.as_mut() {
-                capture.keyword_end = Some(keyword_end);
-                capture.pending_since = Some(Instant::now());
-                data.status.state = "starting".into();
-                data.status.wakes += 1;
-                true
-            } else {
-                false
+        let Ok(chunk) = newest_source_chunk(chunk, &receiver, &ingress.buffer) else { break; };
+        let (start, audio) = {
+            let buffer = ingress.buffer.lock();
+            if chunk.end <= gate.accepted_end() || chunk.end < buffer.start { continue; }
+            let start = gate.accepted_end().max(buffer.start);
+            let Ok(audio) = buffer.range(start, chunk.end) else { continue; };
+            (start, audio)
+        };
+        let Some(probe) = gate.accept(start, &audio) else { continue; };
+        let source_pcm = {
+            let Ok(pcm) = ingress.buffer.lock().range(probe.0, probe.1) else { continue; };
+            pcm
+        };
+        let normalized = crate::wake_phrase::gain_normalized_pcm16(&source_pcm);
+        let result = match crate::wake_multilingual::confirm(&normalized, phrase, Some(&cancel)) {
+            Ok(result) if result.matched => result,
+            Ok(_) => continue,
+            Err(error) => {
+                log::debug!("[microphone-wake] multilingual candidate deferred: {error}");
+                continue;
             }
         };
-        if valid {
-            log::info!("[microphone-wake] keyword accepted generation={token} keyword_end_samples={} retained_body_samples={}", keyword_end / 2, ingress.buffer.lock().end.saturating_sub(keyword_end) / 2);
-            async_runtime::spawn(async move {
-                let _ = super::dictation::begin_session_from_microphone_wake(&inner, token).await;
-            });
+        let Some(end_seconds) = result.keyword_end_seconds else { continue; };
+        let keyword_end = probe.0 + (end_seconds as f64 * 16_000.0).round() as u64 * 2;
+        if keyword_end > probe.1 || cancel.load(Ordering::Acquire) {
+            continue;
         }
+        let candidate = {
+            let mut buffer = ingress.buffer.lock();
+            let Ok(pcm) = buffer.range(probe.0, keyword_end) else { continue; };
+            buffer.detected = true;
+            pcm
+        };
+        promote_candidate(&inner, &runtime, token, phrase, &ingress, &cancel,
+            probe.0, keyword_end, candidate, Some(crate::wake_phrase::LocalPhraseRelation::ExactStart));
         break;
+    }
+}
+
+fn promote_candidate(
+    inner: &Weak<Inner>,
+    runtime: &Runtime,
+    token: u64,
+    phrase: &str,
+    ingress: &Ingress,
+    cancel: &AtomicBool,
+    candidate_start: u64,
+    keyword_end: u64,
+    candidate: Vec<u8>,
+    relation: Option<crate::wake_phrase::LocalPhraseRelation>,
+) {
+    if cancel.load(Ordering::Acquire) {
+        return;
+    }
+    let owner_allowed = verify_confirmed_owner(ingress, cancel, candidate_start, candidate, relation,
+        |pcm| crate::speaker_verification::verify(pcm, phrase));
+    if cancel.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(inner) = inner.upgrade() else { return; };
+    if !owner_allowed {
+        log::info!("[microphone-wake] keyword rejected by existing voiceprint gate generation={token}");
+        runtime.reject_candidate(token);
+        return;
+    }
+    let valid = {
+        let mut data = runtime.data.lock();
+        if data.generation != token {
+            false
+        } else if let Some(capture) = data.capture.as_mut() {
+            capture.keyword_end = Some(keyword_end);
+            capture.pending_since = Some(Instant::now());
+            data.status.state = "starting".into();
+            data.status.wakes += 1;
+            true
+        } else {
+            false
+        }
+    };
+    if valid {
+        log::info!("[microphone-wake] keyword accepted generation={token} keyword_end_samples={} retained_body_samples={}", keyword_end / 2, ingress.buffer.lock().end.saturating_sub(keyword_end) / 2);
+        async_runtime::spawn(async move {
+            let _ = super::dictation::begin_session_from_microphone_wake(&inner, token).await;
+        });
     }
 }
 
@@ -668,6 +748,7 @@ mod tests {
             enabled: true,
             device: String::new(),
             phrase: "test".into(),
+            multilingual: false,
         });
         data.generation = 5;
         data.capture = Some(IdleCapture {

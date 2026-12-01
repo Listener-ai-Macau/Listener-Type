@@ -239,10 +239,8 @@ mod imp {
     #[derive(Deserialize)]
     pub(crate) struct RecognitionResult {
         pub(crate) text: String,
-        #[cfg(test)]
         #[serde(default)]
         pub(crate) tokens: Vec<String>,
-        #[cfg(test)]
         #[serde(default)]
         pub(crate) timestamps: Vec<f32>,
     }
@@ -585,7 +583,6 @@ mod imp {
             self.decode_pcm16le(pcm, false)
         }
 
-        #[cfg(test)]
         pub(crate) fn probe_wake_candidate(&self, pcm: &[u8]) -> Result<RecognitionResult, String> {
             if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > 3 * 32_000 {
                 return Err("Wake candidate probe requires up to three seconds of PCM16".into());

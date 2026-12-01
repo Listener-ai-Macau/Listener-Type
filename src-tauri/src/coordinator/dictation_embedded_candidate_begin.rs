@@ -252,7 +252,9 @@ impl EmbeddedStreamingDictation {
             return Ok(());
         }
         self.embedded_session_id = Some(embedded_session_id);
-        let configured_phrase = inner.prefs.get().voice_wake_phrase;
+        let wake_preferences = inner.prefs.get();
+        let configured_phrase = wake_preferences.voice_wake_phrase;
+        let multilingual = wake_preferences.voice_wake_multilingual;
         let mut kind = buffered_speaker_candidate_kind(
             start_origin,
             crate::speaker_verification::take_enrollment_arm(),
@@ -291,12 +293,12 @@ impl EmbeddedStreamingDictation {
             // Spawn init in the background; PCM appends immediately; KWS starts when ready.
             let wake_detector_init =
                 if candidate_kind == BufferedSpeakerCandidateKind::Verification {
-                    let phrase = inner.prefs.get().voice_wake_phrase;
+                    let phrase = configured_phrase.clone();
                     Some(tauri::async_runtime::spawn_blocking(move || {
                         // Primary wake uses StreamingDetector::new() (short-prefix variants
                         // + recall-first bootstrap threshold) for weak speech / light slur.
-                        crate::wake_voice_commands::VoiceCommandDetector::new(
-                            &phrase, Some(crate::voice_command::DEFAULT_QUESTION_PHRASE))
+                        crate::wake_voice_commands::VoiceCommandDetector::new_for_mode(
+                            &phrase, Some(crate::voice_command::DEFAULT_QUESTION_PHRASE), multilingual)
                     }))
                 } else {
                     None
@@ -308,6 +310,7 @@ impl EmbeddedStreamingDictation {
             self.speaker_candidate = Some(BufferedSpeakerCandidate {
                 enrollment_phrase: configured_phrase.clone(),
                 command_phrase: configured_phrase.clone(),
+                multilingual,
                 voice_action: crate::voice_command::VoiceAction::Dictation,
                 candidate_id: next_buffered_candidate_id(),
                 kind: candidate_kind,

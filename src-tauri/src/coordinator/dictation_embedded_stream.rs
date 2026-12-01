@@ -1654,6 +1654,7 @@ impl EmbeddedStreamingDictation {
                                 attempt: None,
                                 source_origin_bytes: 0,
                                 branch: "terminal-kws",
+                                multilingual: candidate.multilingual_command(),
                             },
                             candidate.pcm.clone(),
                             phrase.clone(),
@@ -1782,10 +1783,11 @@ impl EmbeddedStreamingDictation {
                                 phrase.chars().count(),
                             ) {
                                 TerminalInflightLocalDecision::AcceptLocal => {
-                                    let refined_end = refined_wake_end_seconds(
+                                    let refined_end = local_confirmation_end_seconds(
                                         0.0,
                                         &result,
                                         phrase.chars().count(),
+                                        candidate.multilingual_command(),
                                     );
                                     let refined_end = if task_has_keyword_model_hit {
                                         refined_end
@@ -1900,7 +1902,9 @@ impl EmbeddedStreamingDictation {
                         // transcript must still confirm the full wake phrase.
                         let offline_pcm = candidate.pcm.clone();
                         let offline_phrase = phrase.clone();
+                        let multilingual = candidate.multilingual_command();
                         let offline_task = tauri::async_runtime::spawn_blocking(move || {
+                            if multilingual { return Ok(None); }
                             crate::wake_phrase::detect_with_recall_cascade_bounded(
                                 &offline_pcm,
                                 &offline_phrase,
@@ -1969,6 +1973,7 @@ impl EmbeddedStreamingDictation {
                                             attempt: None,
                                             source_origin_bytes: confirm_origin,
                                             branch: "terminal-offline",
+                                            multilingual: false,
                                         },
                                         confirm_pcm,
                                         phrase.clone(),
@@ -2058,6 +2063,7 @@ impl EmbeddedStreamingDictation {
                                             inner,
                                             &candidate.pcm,
                                             &phrase,
+                                            candidate.multilingual_command(),
                                             &mut local_confirmation_ms,
                                             embedded_session_id,
                                         )
@@ -2074,10 +2080,11 @@ impl EmbeddedStreamingDictation {
                                                     );
                                                 candidate.retain_complete_local_wake_intent(&result);
                                                 phrase_signal = denzic_voice_activation_v1_core::PhraseSignal::LocalTranscript;
-                                                let end_seconds = refined_wake_end_seconds(
+                                                let end_seconds = local_confirmation_end_seconds(
                                                     0.0,
                                                     &result,
                                                     phrase.chars().count(),
+                                                    candidate.multilingual_command(),
                                                 ) + origin_bytes as f32
                                                     / 32_000.0;
                                                 Some(crate::wake_phrase::Match {
@@ -2420,7 +2427,7 @@ impl EmbeddedStreamingDictation {
                 persist_verified_wake_phrase_calibration(phrase.clone()).await;
             }
             let post_wake_offset =
-                post_wake_pcm_offset_bytes(wake_match.end_seconds, candidate.pcm.len());
+                post_wake_pcm_offset_bytes(wake_match.end_seconds, candidate.pcm.len(), candidate.multilingual_command());
             let post_wake_pcm_bytes = candidate.pcm.len().saturating_sub(post_wake_offset);
             // Capture the legal post-wake body before trimming the candidate to
             // its speaker anchor. The old terminal path retained only
@@ -3219,12 +3226,13 @@ impl EmbeddedStreamingDictation {
             };
             let phrase_for_rotation = self.speaker_candidate.as_ref()
                 .map(|candidate| candidate.enrollment_phrase.clone()).unwrap_or_else(|| phrase.clone());
+            let multilingual = self.speaker_candidate.as_ref().is_some_and(|candidate| candidate.multilingual);
             let wake_task = tauri::async_runtime::spawn_blocking(move || {
                 let started = Instant::now();
                 let (mut detector, stream_origin_bytes, rotated, pcm_to_feed, actual_feed_start) =
                     if let Some(rotation_start_bytes) = rotation_start_bytes {
-                        match crate::wake_voice_commands::VoiceCommandDetector::new(&phrase_for_rotation,
-                            Some(crate::voice_command::DEFAULT_QUESTION_PHRASE)) {
+                        match crate::wake_voice_commands::VoiceCommandDetector::new_for_mode(&phrase_for_rotation,
+                            Some(crate::voice_command::DEFAULT_QUESTION_PHRASE), multilingual) {
                             Ok(fresh) => (
                                 fresh,
                                 rotation_start_bytes,
@@ -3475,7 +3483,9 @@ impl EmbeddedStreamingDictation {
                                     window_pcm_bytes,
                                     candidate.started_at.elapsed(),
                                 );
+                            let multilingual = candidate.multilingual_command();
                             let exploratory_allowed = !defer_exploratory
+                                && (!multilingual || window_origin_bytes == 0)
                                 && exploratory_local_confirmation_allowed(
                                     kws_hit.is_some(),
                                     candidate.local_absent_count,
@@ -3577,6 +3587,7 @@ impl EmbeddedStreamingDictation {
                                             embedded_session_id,
                                             attempt: Some(candidate.local_confirmation_attempts),
                                             source_origin_bytes: task_origin_bytes,
+                                            multilingual: candidate.multilingual_command(),
                                             branch: if kws_hit.is_some() {
                                                 "streaming-kws"
                                             } else {
@@ -3708,10 +3719,13 @@ impl EmbeddedStreamingDictation {
                                             .as_ref()
                                             .map(|found| found.end_seconds)
                                             .unwrap_or(0.0);
-                                        let refined_end = refined_wake_end_seconds(
+                                        let multilingual = self.speaker_candidate.as_ref()
+                                            .is_some_and(BufferedSpeakerCandidate::multilingual_command);
+                                        let refined_end = local_confirmation_end_seconds(
                                             refined_end,
                                             &result,
                                             phrase.chars().count(),
+                                            multilingual,
                                         );
                                         let refined_end = if task_has_keyword_model_hit {
                                             refined_end
@@ -4219,7 +4233,7 @@ impl EmbeddedStreamingDictation {
         // gives cloud diarization a target-speaker anchor without sending the
         // earlier ambient candidate; the wake-text guard keeps it out of UI/output.
         let post_wake_offset =
-            post_wake_pcm_offset_bytes(wake_match.end_seconds, candidate.pcm.len());
+            post_wake_pcm_offset_bytes(wake_match.end_seconds, candidate.pcm.len(), candidate.multilingual_command());
         let post_wake_pcm_bytes = candidate.pcm.len().saturating_sub(post_wake_offset);
         let wake_anchor_offset = wake_speaker_anchor_pcm_offset_bytes(
             wake_match.start_seconds,
@@ -4372,10 +4386,13 @@ impl EmbeddedStreamingDictation {
                 .filter(|guard| guard.session_id == session.session_id)
             {
                 guard.local_activation_text = text;
-                if text.is_some_and(|text| text.needs_wake_only_replay()) {
-                    guard.local_wake_replay = intent
-                        .and_then(|(proof, _)| proof.wake_replay_source(&candidate.pcm));
-                }
+                guard.local_wake_replay = match text {
+                    Some(text) if text.needs_wake_only_replay() =>
+                        intent.and_then(|(proof, _)| proof.wake_replay_source(&candidate.pcm)),
+                    None if wake_match.audio_end_seconds.is_some() =>
+                        intent.and_then(|(proof, retained)| proof.cropped_wake_replay_source(retained, &candidate.pcm)),
+                    _ => None,
+                };
             }
         }
         // Only a real keyword timeline can be translated into the retained
