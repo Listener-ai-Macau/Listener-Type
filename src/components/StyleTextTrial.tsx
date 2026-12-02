@@ -1,4 +1,5 @@
 import { SelectLite } from './ui/SelectLite';
+import { APP_DOWNLOAD_URL } from '../lib/appVersion';
 import { SaveTextDraft } from './SaveTextDraft';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -798,7 +799,7 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
           {prepareShorter && <Btn variant="ghost" disabled={pending || copying || delivering || draftSaving || styleChangePending || !canProcess || !readiness?.textServiceConfigured || !draft.trim()}
             onClick={() => void runTrial(prepareShorter)}>{t(shortening ? 'conciseDraft.running' : 'conciseDraft.run')}</Btn>}
           {!offline && readiness?.available !== false && <Btn variant="ghost" disabled={draftSaving} onClick={() => setProvidersOpen(true)}>{t('style.trial.providers')}</Btn>}
-          {readiness?.available === false && <a href="https://github.com/Listener-ai-Macau/Listener-Type/releases/tag/v1.0.6-rc1" target="_blank" rel="noreferrer noopener" style={{ color: 'var(--ol-blue)', fontSize: 13 }}>{t('style.trial.download')}</a>}
+          {readiness?.available === false && <a href={APP_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener" style={{ color: 'var(--ol-blue)', fontSize: 13 }}>{t('style.trial.download')}</a>}
         </div>
         {pending && <p role="status" className="ol-style-trial-hint" data-style-trial-pending>
           {t(offline ? 'offlineTranslation.pending' : !shortening && readiness?.requiresTextService === false ? 'textWorkspace.pendingLocal' : 'style.trial.pending')}

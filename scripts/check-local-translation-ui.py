@@ -49,6 +49,11 @@ with sync_playwright() as pw:
    route.fulfill(response=response,body=text.replace(old,'if (!isTauri) {\n    return window.__offlineFixture(cmd,args,mock);\n  }',1))
   page.route(re.compile(r'/src/lib/ipc\.ts(?:\?.*)?$'),route_ipc)
   page.goto(a.url,wait_until='networkidle')
+  version=json.loads((Path(__file__).resolve().parents[1]/'package.json').read_text(encoding='utf8'))['version']
+  release_page='tag/v'+version if '-' in version else 'latest'
+  download_url='https://github.com/Listener-ai-Macau/Listener-Type/releases/'+release_page
+  expect(page.get_by_role('link',name='Get the Windows app for real dictation',exact=True)).to_have_attribute('href',download_url)
+  checks.append('Browser preview downloads target the matching application release')
   if a.expected_build:
    expect(page.locator('[data-app-build]')).to_have_attribute('data-app-build',a.expected_build)
    expect(page.locator('[data-app-build]')).to_contain_text('build'+a.expected_build)
@@ -207,7 +212,7 @@ with sync_playwright() as pw:
   checks.append('No automatic saving, copying, insertion, style activation, preferences or device writes')
   page.get_by_role('button',name='Save draft',exact=True).click()
   page.get_by_role('button',name='Open this saved draft',exact=True).click()
-  saved=page.get_by_role('dialog',name='Saved drafts',exact=True)
+  saved=page.get_by_role('dialog',name='Saved text',exact=True)
   expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_value('Do not send the email. Keep the draft for review.')
   expect(saved.get_by_label('Draft name',exact=True)).to_have_value(re.compile('Local translation'))
   expect(saved.get_by_label('Draft name',exact=True)).to_have_value(re.compile('Manually edited'))
@@ -216,7 +221,7 @@ with sync_playwright() as pw:
   expect(output).to_have_value('Do not send the email. Keep the draft for review.')
   page.evaluate('window.__missingSaved=true')
   page.get_by_role('button',name='Open this saved draft',exact=True).click()
-  saved=page.get_by_role('dialog',name='Saved drafts',exact=True)
+  saved=page.get_by_role('dialog',name='Saved text',exact=True)
   expect(saved.get_by_role('status')).to_contain_text('could not be found')
   expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_count(0)
   expect(saved.get_by_role('combobox',name='Choose a saved draft',exact=True)).to_have_attribute('value', '')
@@ -227,7 +232,7 @@ with sync_playwright() as pw:
   expect(page.locator('[data-style-trial-retention]')).to_contain_text('Not saved')
   page.get_by_role('button',name='Save draft',exact=True).click()
   page.get_by_role('button',name='Open this saved draft',exact=True).click()
-  saved=page.get_by_role('dialog',name='Saved drafts',exact=True)
+  saved=page.get_by_role('dialog',name='Saved text',exact=True)
   expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_value('Do not send the email. Keep the draft for review.')
   saved.get_by_role('button',name='Delete draft',exact=True).click()
   saved.get_by_role('alert').get_by_role('button',name='Delete draft',exact=True).click()
@@ -239,7 +244,7 @@ with sync_playwright() as pw:
   checks.append('Explicit save opens the returned draft directly even when the list starts with an older record; closing keeps the edited workspace')
   checks.append('Missing requested draft never silently selects another; explicit deletion clears workspace saved state while retaining text')
   options.locator(':scope > summary').click()
-  select_option(page.get_by_role('combobox',name='Original language',exact=True), 'en')
+  select_option(page.get_by_role('combobox',name='Original language',exact=True), '')
   expect(run).to_be_disabled();expect(output).to_have_count(0)
   select_option(page.get_by_role('combobox',name='Original language',exact=True), 'zh')
   page.locator('.ol-style-trial-input').fill('另一份原文，不要丢失。');page.evaluate('window.__offlineFail=true');run.click()
@@ -292,13 +297,13 @@ with sync_playwright() as pw:
   page.get_by_role('button',name='Translate',exact=True).click();page.wait_for_function('window.__cloudPending.length===1');page.evaluate('window.__cloudPending.shift()()')
   expect(page.locator('.ol-style-trial-result-editor')).to_have_value('Cloud fixture result')
   summary=page.locator('[data-text-options-panel] summary');expect(summary).to_contain_text('English');expect(summary).to_contain_text('existing cloud service');expect(summary).not_to_contain_text('Choose');expect(page.get_by_role('combobox',name='Original language',exact=True)).to_have_count(0)
-  page.get_by_role('button',name='Save draft',exact=True).click();page.get_by_role('button',name='Open this saved draft',exact=True).click();saved=page.get_by_role('dialog',name='Saved drafts',exact=True)
+  page.get_by_role('button',name='Save draft',exact=True).click();page.get_by_role('button',name='Open this saved draft',exact=True).click();saved=page.get_by_role('dialog',name='Saved text',exact=True)
   expect(saved.get_by_label('Draft name',exact=True)).to_have_value(re.compile('Cloud translation'));expect(saved.get_by_label('Draft name',exact=True)).not_to_have_value(re.compile('Local translation|Manually edited'))
   expect(saved.get_by_role('textbox',name='Saved text',exact=True)).to_have_value('Cloud fixture result')
   checks.append('New draft default names use the actual local/cloud result and explicit manual edit; cloud summary names target/service without a nonexistent source selector')
 
 
-  page.get_by_role('dialog',name='Saved drafts',exact=True).get_by_role('button',name='Close',exact=True).click()
+  page.get_by_role('dialog',name='Saved text',exact=True).get_by_role('button',name='Close',exact=True).click()
   close_trial();open_trial();page.evaluate('window.__offlineFail=false')
   select_option(page.get_by_role('combobox',name='What would you like to do?',exact=True), 'translate')
   select_option(page.get_by_role('combobox',name='Translate output to',exact=True), 'English')

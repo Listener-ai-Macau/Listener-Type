@@ -22,7 +22,7 @@ import { Style } from '../pages/Style';
 import { Translation } from '../pages/Translation';
 import { SelectionAsk } from '../pages/SelectionAsk';
 // 风格市场不再作为独立 nav tab —— 已整合为 Style 页面内 modal（入口在「风格包」标题右侧）。
-import { APP_SOURCE_REVISION, APP_DISPLAY_VERSION_LABEL, APP_BUILD_NUMBER } from '../lib/appVersion';
+import { APP_SOURCE_REVISION, APP_DISPLAY_VERSION_LABEL, APP_BUILD_NUMBER, APP_DOWNLOAD_URL } from '../lib/appVersion';
 import { createDemoModeSession, type DemoModeSession } from '../lib/demoMode';
 import { embeddedBleProbeErrorMessage, runEmbeddedBleProbeWithTimeout, type EmbeddedBleProbeStatus } from '../lib/embeddedBleProbe';
 import { buildFirstRunPairingWizard, type FirstRunPairingAction, type FirstRunPairingStageStatus } from '../lib/firstRunPairingWizard';
@@ -414,7 +414,7 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
               <div role="note" style={{ padding: '10px 18px', flexShrink: 0, borderBottom: '0.5px solid var(--ol-line)', background: 'var(--ol-blue-soft)', fontSize: 12, lineHeight: 1.6 }}>
                 <strong>{t('shell.browserPreviewTitle')}</strong>{' '}
                 {t('shell.browserPreviewDescription')}{' '}
-                <a href="https://github.com/Listener-ai-Macau/Listener-Type/releases/tag/v1.0.6-rc1" target="_blank" rel="noreferrer noopener">{t('shell.browserPreviewDownload')}</a>
+                <a href={APP_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">{t('shell.browserPreviewDownload')}</a>
               </div>
             )}
             {/* Navigation and content share currentTab, so the destination mounts in

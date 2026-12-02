@@ -3,15 +3,15 @@
 
 import { useTranslation } from 'react-i18next';
 import { isDialogStatus, UpdateDialog, useAutoUpdate } from '../../components/AutoUpdate';
-import { APP_SOURCE_REVISION, APP_VERSION_LABEL, APP_DISPLAY_VERSION_LABEL } from '../../lib/appVersion';
+import { APP_SOURCE_REVISION, APP_DISPLAY_VERSION_LABEL, APP_DOWNLOAD_URL, APP_IS_PRERELEASE } from '../../lib/appVersion';
 import { Btn } from '../_atoms';
 import { openExternal } from '../../lib/ipc';
 
 export function AboutUpdateControl({ tagline }: { tagline: string }) {
   const { t } = useTranslation();
   const u = useAutoUpdate();
-  const previewRelease = APP_VERSION_LABEL.includes('-');
-  const openDownloads = () => void openExternal(`https://github.com/Listener-ai-Macau/Listener-Type/releases/${previewRelease ? `tag/${APP_VERSION_LABEL}` : 'latest'}`);
+  const previewRelease = APP_IS_PRERELEASE;
+  const openDownloads = () => void openExternal(APP_DOWNLOAD_URL);
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
