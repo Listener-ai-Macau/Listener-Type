@@ -3262,6 +3262,8 @@ async fn finish_end_session_after_stop_transition_with_source_integrity(
     let mut primary_final_native_words = None;
     #[cfg(target_os = "windows")]
     let local_microphone_dictation = matches!(&asr, ActiveAsr::CompanionLocal(_));
+    #[cfg(not(target_os = "windows"))]
+    let local_microphone_dictation = false;
     let raw = match asr {
         ActiveAsr::Volcengine(asr) => {
             debug_assert!(uses_global_timeout);

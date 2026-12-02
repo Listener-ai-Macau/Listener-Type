@@ -2595,6 +2595,10 @@ impl StreamingDetector {
         Err("当前平台暂不支持本地唤醒词".into())
     }
 
+    pub fn new_strict(phrase: &str) -> Result<Self, String> {
+        Self::new(phrase)
+    }
+
     pub(crate) fn fork_strict_for_phrase(&self, _phrase: &str) -> Result<Self, String> {
         Err("当前平台暂不支持本地唤醒词".into())
     }
