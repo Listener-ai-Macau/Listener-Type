@@ -4,7 +4,7 @@
 
 [下載 Windows 版](https://github.com/Listener-ai-Macau/Listener-Type/releases) · [第一次聽寫](#先完成一次輸入) · [使用指南](docs/USAGE.md) · [回報問題](https://github.com/Listener-ai-Macau/Listener-Type/issues/new/choose)
 
-Windows x64 編號預發行安裝包已內含 Companion Paraformer Large，可在電腦上辨識中文和英文。請在 Releases 選最新編號預發行版並核對 SHA-256。使用電腦麥克風即可開始，無需帳號或雲端金鑰。
+Windows x64 編號預發行安裝包含 SenseVoice 和 Paraformer Large。普通話、粵語和英語可用 SenseVoice，主要說普通話可選 Paraformer Large。請在發布頁選最新編號預發行版並核對 SHA-256。使用電腦麥克風即可離線聽寫，無需帳號或雲端金鑰。
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **繁體中文**
 
@@ -50,7 +50,7 @@ Type 預設使用 **USB 有線燒寫**，能力已內建；無需另裝 Python�
 | 只有電腦 | 安裝 MSI，允許麥克風存取，在「設定 → 錄音」選擇**電腦麥克風**。 |
 | 已有 Listener | 在「設定 → 裝置」配對，確認就緒；錄音來源選 **Listener BLE**。 |
 
-Windows 全新安裝預設使用 Companion Paraformer Large，更新保留既有辨識服務設定。先在純文字編輯器試一句，再視需要設定雲端服務。電腦快捷鍵可在「設定 → 快捷鍵」指定。
+Windows 全新安裝預設使用 SenseVoice，更新保留既有辨識服務設定。可在「設定 → 供應商 → 聲音轉文字」切換模型。先在純文字編輯器試一句，電腦快捷鍵可在「設定 → 快捷鍵」指定。
 
 軟體免費。原文聽寫可使用內附模型，辨識速度取決於電腦。文字整理、翻譯與語音問答按功能要求個別設定。
 

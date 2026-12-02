@@ -133,7 +133,7 @@
 
 设置、词库、风格、历史、可选调试录音默认在本机。
 Provider Key 进系统凭据库。应用不内置开发者 Key。
-云端识别和文字服务使用自己的账号。Windows 编号预发布包自带 Companion Paraformer Large，本机转写中文和英文，无需云端识别额度。
+云端识别和文字服务使用自己的账号。Windows 编号预发布包内置 SenseVoice 和 Paraformer Large，可离线转写。需要听写粤语时选择 SenseVoice。
 
 诊断包从「设置 → 关于」导出，用于看连接和会话状态，不含 API Key 和转写正文；只有你主动开启过调试录音，包里才会附带最近的调试音频样本。
 

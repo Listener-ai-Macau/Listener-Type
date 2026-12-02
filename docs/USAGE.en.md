@@ -8,7 +8,7 @@ This guide covers the numbered [Windows x64 prerelease](https://github.com/Liste
 
 | What you want | Current path | What it requires |
 | --- | --- | --- |
-| Turn speech into text | Use the included Companion Paraformer Large model, choose Computer microphone, and start with Raw | The numbered Windows x64 MSI and microphone permission |
+| Turn speech into text | Use an included local model, choose Computer microphone, and start with Raw | The numbered Windows x64 MSI and microphone permission |
 | Remove fillers or organize a message automatically | Configure an available text service, then select Light, Structured or Formal | Separate from recognition; a downloaded speech model does not also provide these text services. Provider charges may apply |
 | Use your existing cloud recognizer | Enter that provider's required credentials, endpoint and model, then try Raw | Provider availability, quota and charges |
 
@@ -16,8 +16,8 @@ You can view, edit and import/export built-in style packs locally. **That does n
 
 ### Windows clicks for the no-key path
 
-1. Install the latest numbered Windows x64 MSI from [Releases](https://github.com/Listener-ai-Macau/Listener-Type/releases) and open Listener Type. A new installation selects the included Companion Paraformer Large model by default.
-2. If you previously chose a different recognizer, open **Settings → Local Recognition** and select the included model. Confirm that it is ready.
+1. Install the latest numbered Windows x64 MSI from [Releases](https://github.com/Listener-ai-Macau/Listener-Type/releases) and open Listener Type. A new installation selects the included SenseVoice model by default.
+2. Open **Settings → Providers → Speech to Text** to choose a recognizer. Use SenseVoice for Mandarin, Cantonese and English, or Paraformer Large for mainly Mandarin dictation.
 3. Choose **Computer microphone** in **Settings → Recording** and keep **Raw** in Styles. Assign a recording shortcut in **Settings → Shortcuts** if it is unset.
 4. Put the cursor in a text editor, use the shortcut to start, speak a short sentence, then use the same shortcut to stop. Review the inserted text or follow the paste prompt.
 
@@ -35,9 +35,11 @@ Press Esc while recording to cancel the session. The recording capsule shows a p
 
 The app is free and open source. Normal local use needs no Listener account. Cloud recognition and text providers charge separately; the app does not include cloud keys.
 
-Windows local recognition uses the packaged Companion Paraformer Large model without a cloud ASR key. If you choose cloud recognition in Settings, enter the provider’s credentials, endpoint and model, and check its quota.
+Both bundled Windows recognition models run offline without a cloud ASR key. If you choose cloud recognition in Settings, enter the provider’s credentials, endpoint and model, and check its quota.
 
-Raw is the default and filler cleanup is off by default. Styles, translation and selection questions require a text provider. Voice questions specifically require Volcengine streaming ASR App Key / Access Key as well; a different dictation provider or local model does not replace that configuration.
+Raw is the default and filler cleanup is off by default. Cloud styles, cloud translation and selection questions require a text provider. Voice questions also require Volcengine streaming ASR credentials.
+
+For offline translation, open **Tools → Translation**. Mandarin, Cantonese and English are available in both directions. Cantonese requires the Enhanced model. Download the components once, then translate offline. For Cantonese voice translation, choose SenseVoice so the spoken Cantonese can reach the translation model.
 
 Network routing is configurable per provider: Direct, System or Custom. Custom routing needs a complete proxy URL. A configured proxy must still be running. Local recognition with a cloud text provider still sends text to that provider.
 

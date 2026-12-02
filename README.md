@@ -4,7 +4,7 @@ Open-source voice typing for your computer. Speak into your microphone or a List
 
 [Download for Windows](https://github.com/Listener-ai-Macau/Listener-Type/releases) · [First dictation](#make-your-first-dictation) · [User guide](docs/USAGE.en.md) · [Report an issue](https://github.com/Listener-ai-Macau/Listener-Type/issues/new/choose)
 
-The numbered Windows x64 prerelease includes Companion Paraformer Large for local Chinese and English dictation. Choose the latest numbered candidate under Releases and check its SHA-256 in the release notes. You can use a computer microphone without an account or a cloud key.
+The numbered Windows x64 prerelease includes SenseVoice and Paraformer Large. Use SenseVoice for Mandarin, Cantonese and English, or choose Paraformer Large for mainly Mandarin dictation. Verify the latest installer against the SHA-256 listed under Releases. Computer microphone dictation works offline without an account or cloud key.
 
 **English** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
@@ -17,7 +17,7 @@ The optional Listener keyboard has a microphone, a recording knob and four custo
 *Actual Listener hardware. Planned appearance: transparent case and keycaps, black knob, broadly as shown. This is a photograph, not an operation video.*
 
 - **Say it:** the knob starts and stops dictation; Type handles recognition and writing on the computer.
-- **Shape the words:** keep the original by default, use optional local Chinese ↔ English translation, or choose a text style with your configured text service.
+- **Shape the words:** keep the original by default, translate among Mandarin, Cantonese and English on your computer, or choose a style with your configured text service.
 - **Make it yours:** assign the four keys and adjust lights or power settings. Each device keeps its own settings.
 
 **[Hear a short message become text · 25-second software example](docs/VOICE_EXAMPLE.md).** Prerecorded synthetic voice and actual Type results; no hardware operation shown.
@@ -65,13 +65,13 @@ Computer shortcuts start unassigned. Set only the ones you want in **Settings �
 | A computer | Install, allow microphone access, and select **Computer microphone** in Settings → Recording. |
 | A Listener keyboard | Pair `listener` in Settings → Device, check readiness and select **Listener BLE** input. |
 
-The Windows installer selects Companion Paraformer Large by default on a fresh setup. Existing provider preferences are retained. Try one sentence in a plain text editor before adding cloud services.
+New Windows installations select SenseVoice by default. To switch models, open **Settings → Providers → Speech to Text**. Upgrades retain your recognition provider. Try one sentence in a plain text editor before adding cloud services.
 
 Windows is the primary installation and full keyboard-audio path. macOS / Linux currently use source builds; see platform scope below.
 
 ### Free app, separate service costs
 
-**Local text translation:** Tools → Translation, or Overview → Open text workspace → choose Translate text and an output language. On 64-bit Windows, Chinese ↔ English translation runs on your computer without a text-provider API key or per-translation API fee. Choose the original language and explicitly download its components once (about 113 MB for the first Chinese→English setup, including the runtime). Components stay outside the MSI; later translations use CPU and an on-demand worker. Review the result before using it. Other offline languages are not qualified yet; existing cloud translation remains an explicit option with provider charges. Voice recognition is a separate step and keeps its existing setup and fees.
+**Local text translation:** Open **Tools → Translation**. Windows x64 supports six directions among Mandarin, Cantonese and English. Cantonese uses the Enhanced model. Prepare the components once while online, then translate offline without a text-provider API key. The download size for the selected model is shown in the app. Voice translation also needs a recognizer that supports the spoken language.
 
 The app is free. Local Raw dictation works with the included speech model. Each cloud provider sets its own fees.
 
@@ -80,7 +80,7 @@ The app is free. Local Raw dictation works with the included speech model. Each 
 
 - **The app:** Listener Type is free and open source. Normal local use needs no Listener account, and the keyboard is optional.
 - **Cloud services:** Bring your own recognition or text-provider credentials. Charges, quotas and trial terms are set by each provider. No cloud keys are bundled.
-- **No API key:** Use the bundled Companion Paraformer Large model with a computer microphone and Raw dictation. Recognition speed depends on the computer. Text styles, translation and voice questions have their own setup.
+- **No API key:** Use a bundled local recognition model with a computer microphone and Raw dictation. Text styles, translation and voice questions have their own setup.
 
 [Recognition services and local model setup](docs/USAGE.en.md#recognition-services-and-local-models)
 

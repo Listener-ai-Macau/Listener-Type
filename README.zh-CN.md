@@ -4,7 +4,7 @@
 
 [下载 Windows 版](https://github.com/Listener-ai-Macau/Listener-Type/releases) · [第一次听写](#先完成一次输入) · [使用指南](docs/USAGE.md) · [反馈问题](https://github.com/Listener-ai-Macau/Listener-Type/issues/new/choose)
 
-Windows x64 编号预发布包内含 Companion Paraformer Large，可本地转写中文和英文。请在 Releases 选最新编号预发布，并核对该页的 SHA-256。用电脑麦克风即可开始，无需账号或云端密钥。
+Windows x64 编号预发布包内置 SenseVoice 和 Paraformer Large。普通话、粤语和英语可以用 SenseVoice，主要说普通话可选 Paraformer Large。请在发布页选最新编号预发布版并核对 SHA-256。用电脑麦克风即可离线听写，无需账号或云端密钥。
 
 [English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md)
 
@@ -65,7 +65,7 @@ Type 默认使用 **USB 有线刷机**，刷机能力已内置；客户无需另
 | 只有电脑 | 安装软件，允许麦克风访问，在「设置 → 录音」选择**电脑麦克风**。 |
 | 已有 Listener 键盘 | 在「设置 → 设备」配对 `listener`，确认就绪；录音来源选 **Listener BLE**。 |
 
-Windows 全新安装默认使用 Companion Paraformer Large。已有的识别服务设置会保留。先在记事本试录一句，再按需设置云服务。
+Windows 全新安装默认使用 SenseVoice。可在「设置 → 提供商 → 声音转文字」切换模型，升级会保留原来的识别服务选择。先在记事本试录一句，再按需设置云服务。
 
 Windows 是主要安装与完整键盘音频路径。macOS / Linux 当前从源码构建，详见下方平台说明。
 
@@ -78,7 +78,7 @@ Windows 是主要安装与完整键盘音频路径。macOS / Linux 当前从源�
 
 - **软件：** Listener Type 免费开源；正常本机使用不需要 Listener 账号，也不必先买键盘。
 - **云服务：** 使用你自己的语音识别或文字服务凭据，费用、额度和试用条件由对应提供方决定。软件不附带云端密钥。
-- **无云端密钥：** 用内置 Companion Paraformer Large 和电脑麦克风进行原文（Raw）听写。识别速度取决于电脑。文字整理、翻译和语音问答按各功能要求单独配置。
+- **无云端密钥：** 用内置本地模型和电脑麦克风进行原文（Raw）听写。离线翻译可在「工具 → 翻译」选择普通话、粤语和英语，首次准备组件后即可断网使用。粤语使用增强模型。
 
 [查看识别服务与本地模型设置](docs/USAGE.md#识别服务与网络)
 

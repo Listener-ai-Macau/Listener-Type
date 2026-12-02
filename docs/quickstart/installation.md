@@ -9,7 +9,7 @@ RC1 provides a Windows MSI. macOS and Linux currently require source builds; see
 1. Select the latest numbered Windows x64 prerelease in [Listener Type Releases](https://github.com/Listener-ai-Macau/Listener-Type/releases). Verify the MSI against the SHA-256 in that release description.
 2. Run the installer. The production installer is per-machine so Windows may ask for administrator approval.
 3. Launch Listener Type from the Start menu.
-4. On first launch, allow microphone access. New profiles select the included Companion Paraformer Large model by default. For a computer microphone, follow the [first-dictation guide](../USAGE.en.md#install-and-make-your-first-dictation). If you have a Listener keyboard, choose **Start pairing** and follow the guided Bluetooth setup.
+4. On first launch, allow microphone access. New profiles select the included SenseVoice model by default. For a computer microphone, follow the [first-dictation guide](../USAGE.en.md#install-and-make-your-first-dictation). If you have a Listener keyboard, choose **Start pairing** and follow the guided Bluetooth setup.
 5. If pairing gets stuck, open **Settings -> About -> Device recovery**. Listener Type stops the current recording/BLE session and opens Windows Bluetooth; remove `listener`, then return to Recording -> Listener BLE and pair again.
 6. If first launch or pairing still fails, open **Settings -> About -> Export diagnostic package** and save the JSON file. The package includes app version, BLE/config status, recent errors and a timeline; it does not include transcripts or API keys, but saved debug recordings may be attached. Debug recording is off by default; review the package and logs before sharing.
 
