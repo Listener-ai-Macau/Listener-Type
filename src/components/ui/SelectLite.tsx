@@ -380,7 +380,12 @@ export function SelectLite({
                 role="option"
                 aria-selected={isSelected}
                 aria-disabled={option.disabled}
-                onMouseEnter={() => !option.disabled && setHighlight(index)}
+                onPointerMove={event => {
+                  // Scrolling a keyboard selection can move another option
+                  // under the stationary pointer. Only actual movement takes
+                  // over the highlighted option.
+                  if (!option.disabled && (event.movementX || event.movementY)) setHighlight(index);
+                }}
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => selectIndex(index)}
                 style={{
