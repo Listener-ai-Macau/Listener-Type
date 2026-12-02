@@ -24,7 +24,7 @@ The optional Listener keyboard has a microphone, a recording knob and four custo
 
 The Windows prerelease includes its local speech model. A cloud provider is an optional choice and requires your own credentials.
 
-**RC1 is a prerelease.** Strong-interference separation is incomplete and intermittent early-close cases remain under review. [Current limits and release notes](https://github.com/Listener-ai-Macau/Listener-Type/releases). Hardware purchase link not yet announced.
+**RC2 is a prerelease.** Strong-interference separation is incomplete and intermittent early-close cases remain under review. [Current limits and release notes](https://github.com/Listener-ai-Macau/Listener-Type/releases). Hardware purchase link not yet announced.
 
 [First setup](https://github.com/Listener-ai-Macau/Listener-Type#make-your-first-dictation) · [Look through the user guide when needed](https://github.com/Listener-ai-Macau/Listener-Type/blob/master/docs/USAGE.en.md)
 

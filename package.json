@@ -1,7 +1,7 @@
 {
   "name": "listener-type",
   "private": true,
-  "version": "1.0.6-rc1",
+  "version": "1.0.6-rc2",
   "type": "module",
   "scripts": {
     "dev": "vite",
