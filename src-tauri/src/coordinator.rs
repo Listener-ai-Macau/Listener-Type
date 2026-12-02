@@ -4076,6 +4076,7 @@ fn start_voice_translation_warmup(inner: &Arc<Inner>, session_id: SessionId) {
     drop(slot.take());
     let Some(warmup) = crate::local_translation::VoiceWarmup::start(&inner.prefs.get()) else { return };
     let cancel = warmup.cancel_flag();
+    let preview_updates = warmup.preview_updates();
     *slot = Some(SessionResource::new(session_id, warmup));
     drop(slot);
     drop(state);
@@ -4093,10 +4094,10 @@ fn start_voice_translation_warmup(inner: &Arc<Inner>, session_id: SessionId) {
                 if listening {
                     let preview = current_voice_translation_preview(&inner, session_id);
                     if preview != last_preview {
-                        if let Some(message) = preview.as_ref() {
+                        if preview.is_some() {
                             let published = support::publish_dictation_capsule(
                                 &inner, session_id, DictationUiState::Recording, 0.0,
-                                Some(message.clone()), None,
+                                None, None,
                             );
                             if published && last_preview.is_none() {
                                 log::info!("[local-translation] voice preview published session={session_id}");
@@ -4111,7 +4112,10 @@ fn start_voice_translation_warmup(inner: &Arc<Inner>, session_id: SessionId) {
                 cancel.store(true, Ordering::Release);
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            tokio::select! {
+                _ = preview_updates.notified() => {},
+                _ = tokio::time::sleep(std::time::Duration::from_millis(80)) => {},
+            }
         }
     });
 }

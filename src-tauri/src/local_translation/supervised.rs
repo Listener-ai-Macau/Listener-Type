@@ -10,13 +10,11 @@ pub(super) struct VoicePreview {
     submitted: String,
     in_flight: bool,
     displayed: Option<(String, String)>,
+    pub(super) updated: Arc<tokio::sync::Notify>,
 }
 
 impl VoicePreview {
     pub(super) fn observe(&mut self, source: &str) {
-        if self.displayed.as_ref().is_some_and(|(prefix, _)| !source.starts_with(prefix)) {
-            self.displayed = None;
-        }
         if source.chars().count() > 4000 {
             self.pending.clear();
             self.previous.clear();
@@ -47,7 +45,19 @@ impl VoicePreview {
         if !text.is_empty() && !prefix.is_empty()
             && self.submitted.starts_with(prefix) && self.previous.starts_with(prefix)
         {
-            self.displayed = Some((prefix.to_owned(), text.to_owned()));
+            // Keep the last readable translation while the recognizer revises
+            // its words. A shorter result cannot replace a still-valid prefix.
+            let grows_or_corrects = self.displayed.as_ref().is_none_or(|(previous, _)| {
+                !previous.starts_with(prefix) || !self.previous.starts_with(previous)
+                    || previous == prefix
+            });
+            if grows_or_corrects {
+                let changed = self.text() != Some(text);
+                self.displayed = Some((prefix.to_owned(), text.to_owned()));
+                if changed {
+                    self.updated.notify_one();
+                }
+            }
             if more && self.pending.is_empty() && self.previous.starts_with(&self.submitted) {
                 self.pending.clone_from(&self.submitted);
             }
@@ -319,7 +329,11 @@ mod tests {
         preview.receive("改过的第一句。", "Edited first sentence.", false);
         assert_eq!(preview.text(), Some("Edited first sentence."));
         preview.observe("改过的第一句又变了。");
-        assert_eq!(preview.text(), None);
+        assert_eq!(preview.text(), Some("Edited first sentence."));
+        preview.observe("改过的第一句又变了。后一句。");
+        assert!(preview.next().is_some());
+        preview.receive("改过的第一句又变了。", "Corrected first sentence.", false);
+        assert_eq!(preview.text(), Some("Corrected first sentence."));
     }
 
     #[test]

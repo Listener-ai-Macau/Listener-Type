@@ -1,5 +1,6 @@
 import {
   truncatePreview,
+  truncateTranslatedPreview,
   PREVIEW_MAX_CHARS,
   PREVIEW_FINAL_TRANSITION,
   LAYOUT_RULES,
@@ -7,6 +8,13 @@ import {
   buildPreviewRevealFrames,
   shouldShowStopAcknowledgement,
 } from './capsulePreviewRules.ts';
+
+const englishTranslation = 'The meeting has moved to tomorrow afternoon. Bring two copies of the contract.';
+const englishPreview = truncateTranslatedPreview(englishTranslation, 'win');
+assertOk(englishPreview.startsWith('… ') && englishTranslation.includes(' ' + englishPreview.slice(2)),
+  'translation preview begins at a complete word');
+assertOk(englishPreview.endsWith('copies of the contract.') && englishPreview.length > 35,
+  'translated English uses the second line and keeps the latest words');
 
 function assertEqual(actual: unknown, expected: unknown, name: string) {
   if (actual !== expected) {

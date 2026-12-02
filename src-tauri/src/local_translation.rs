@@ -506,10 +506,11 @@ impl VoiceWarmup {
         Some(Self { source, target, text, preview, result, cancel: supervised::CancelOnDrop(cancel) })
     }
 
-    fn enabled(prefs: &crate::types::UserPreferences) -> bool {
+    pub(crate) fn enabled(prefs: &crate::types::UserPreferences) -> bool {
         cfg!(all(target_os = "windows", target_arch = "x86_64"))
             && prefs.translation_engine == crate::types::TranslationEngine::Local
             && prefs.local_translation_quality == LocalTranslationQuality::Enhanced
+            && !prefs.translation_target_language.trim().is_empty()
     }
 
     pub(crate) fn matches(&self, prefs: &crate::types::UserPreferences) -> bool {
@@ -529,6 +530,10 @@ impl VoiceWarmup {
 
     pub(crate) fn preview_text(&self) -> Option<String> {
         self.preview.lock().text().map(|text| apply_target_script(text.to_owned(), &self.target))
+    }
+
+    pub(crate) fn preview_updates(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.preview.lock().updated.clone()
     }
 
     pub(crate) async fn finish(mut self, text: String) -> Result<String, String> {

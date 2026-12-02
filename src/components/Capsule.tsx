@@ -16,6 +16,7 @@ import {
   buildPreviewRevealFrames,
   CAPSULE_APPEARANCE,
   truncatePreview,
+  truncateTranslatedPreview,
   PREVIEW_FINAL_TRANSITION,
   shouldShowStopAcknowledgement,
 } from '../lib/capsulePreviewRules';
@@ -245,6 +246,7 @@ interface PillProps {
   state: CapsuleState;
   level: number;
   message?: string;
+  translation?: boolean;
   stopRequested?: boolean;
   stopAcknowledged?: boolean;
   netBadge?: string | null;
@@ -261,6 +263,7 @@ function Pill({
   state,
   level,
   message,
+  translation = false,
   stopRequested = false,
   stopAcknowledged = false,
   netBadge = null,
@@ -371,7 +374,9 @@ function Pill({
     );
   };
   const renderRecordingPreview = (displayText: string): JSX.Element => {
-    const compactText = truncatePreview(displayText, os, 'recording');
+    const compactText = translation
+      ? truncateTranslatedPreview(displayText, os)
+      : truncatePreview(displayText, os, 'recording');
     return (
       <div
         style={{
@@ -392,7 +397,7 @@ function Pill({
             flex: '1 1 100%',
             minWidth: 0,
             maxWidth: metrics.textWidth,
-            textAlign: 'center',
+            textAlign: translation && processingLayout.allowWrap ? 'left' : 'center',
             lineHeight: processingLayout.allowWrap ? 1.2 : 1,
             whiteSpace: processingLayout.allowWrap ? 'normal' : 'nowrap',
             overflow: 'hidden',
@@ -1090,6 +1095,7 @@ export function Capsule() {
         state={renderedState}
         level={leaving ? 0 : level}
         message={message}
+        translation={translation}
         netBadge={netBadge}
         netBadgeTone={netBadgeTone}
         providerQuotaExceeded={providerQuotaExceeded}

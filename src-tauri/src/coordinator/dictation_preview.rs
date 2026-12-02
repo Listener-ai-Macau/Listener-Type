@@ -1644,17 +1644,14 @@ fn emit_embedded_audio_partial_preview_if_active(
 ) -> bool {
     super::qa_voice_capture::present_transcript(inner, session_id, &preview);
     let after_stop = embedded_audio_stop_feedback_latched(inner, session_id);
-    let message = if !after_stop && inner.translation_modifier_seen.load(Ordering::Acquire) {
+    if !after_stop && inner.translation_modifier_seen.load(Ordering::Acquire) {
         // Both built-in and device microphones feed this admitted display path.
         if let Some(resource) = inner.voice_translation_warmup.lock().as_ref()
             .filter(|resource| resource.session_id == session_id)
         {
             resource.get().observe_preview(&preview);
         }
-        super::current_voice_translation_preview(inner, session_id).unwrap_or(preview)
-    } else {
-        preview
-    };
+    }
     apply_and_publish_dictation_event(
         inner,
         DictationEvent::AsrPartial {
@@ -1662,7 +1659,7 @@ fn emit_embedded_audio_partial_preview_if_active(
             after_stop,
         },
         current_embedded_audio_capsule_level(inner),
-        Some(message),
+        Some(preview),
         None,
     )
 }

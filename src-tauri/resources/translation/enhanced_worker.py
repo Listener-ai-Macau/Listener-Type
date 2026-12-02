@@ -221,34 +221,33 @@ def _translate_enhanced(request, read_voice_message=None):
                 else:
                     _write_voice_preview(prefix, preview_text, more)
 
-        prefix_outputs, prefix_restored = [], 0
-        consumed = 0
-        for value in _voice_preview_units(text) if preview_cache else ():
-            if value not in preview_cache:
-                break
-            translated, changes = preview_cache[value]
-            prefix_outputs.append(translated)
-            prefix_restored += changes
-            consumed += len(value)
-
-        def translate_final(remaining, outputs, restored):
-            reuse_preview = bool(outputs)
+        def translate_final(groups):
+            outputs, restored = [], 0
             cache = {}
-            for value, count in translation_units(remaining, translation_sentences):
-                if value not in cache:
-                    cache[value] = translate_unit(value)
-                    restored += cache[value][1]
-                outputs.extend([cache[value][0]] * count)
-            return {'text': assemble_translations(outputs, compact_cjk=compact_cjk and reuse_preview),
+            reused = False
+            for source_text, cached in groups:
+                if cached is not None:
+                    translated, changes = cached
+                    outputs.append(translated)
+                    restored += changes
+                    reused = True
+                    continue
+                for value, count in translation_units(source_text, translation_sentences):
+                    if value not in cache:
+                        cache[value] = translate_unit(value)
+                        restored += cache[value][1]
+                    outputs.extend([cache[value][0]] * count)
+            return {'text': assemble_translations(outputs, compact_cjk=compact_cjk and reused),
                     'sourceDateYearsRestored': restored}
 
+        groups = list(_voice_final_groups(text, preview_cache))
         try:
-            result = translate_final(text[consumed:], prefix_outputs, prefix_restored)
+            result = translate_final(groups)
         except ValueError:
-            if not consumed or guard_error:
+            if not any(cached is not None for _, cached in groups) or guard_error:
                 raise
-            # A standalone tail can fail fidelity checks without its context.
-            result = translate_final(text, [], 0)
+            # A changed span can need its neighboring sentences for fidelity.
+            result = translate_final([(text, None)])
         if guard_error:
             raise ValueError(guard_error[0])
         return result
@@ -278,6 +277,24 @@ def _voice_preview_units(text):
         if not 4 <= len(unit.strip()) <= 240 or not any(ch.isalnum() for ch in unit):
             break
         yield unit
+
+
+def _voice_final_groups(text, preview_cache):
+    if not preview_cache or '\n' in text or '\r' in text:
+        yield text, None
+        return
+    pending = []
+    for unit in translation_sentences(text):
+        cached = preview_cache.get(unit)
+        if cached is None:
+            pending.append(unit)
+            continue
+        if pending:
+            yield ''.join(pending), None
+            pending.clear()
+        yield unit, cached
+    if pending:
+        yield ''.join(pending), None
 
 
 def _write_voice_preview(source, text, more):

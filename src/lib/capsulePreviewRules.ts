@@ -41,6 +41,21 @@ export function truncatePreview(
   return `...${chars.slice(chars.length - max).join('')}`;
 }
 
+export function truncateTranslatedPreview(text: string, os: string): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (/[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/u.test(normalized)) {
+    return truncatePreview(normalized, os, 'recording');
+  }
+  const capacity = os === 'mac' ? 30 : 58;
+  const chars = Array.from(normalized);
+  if (chars.length <= capacity) return normalized;
+  const start = chars.length - capacity;
+  const tail = chars.slice(start).join('');
+  const boundary = tail.indexOf(' ');
+  const breaksWord = chars[start - 1] !== ' ' && boundary >= 0 && boundary < 12;
+  return `… ${(breaksWord ? tail.slice(boundary + 1) : tail).trimStart()}`;
+}
+
 // ── Deduplication ───────────────────────────────────────────
 
 /**

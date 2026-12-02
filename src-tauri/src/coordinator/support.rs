@@ -677,6 +677,46 @@ thread_local! {
     pub(super) static CAPSULE_TEST_EMISSIONS: std::cell::RefCell<Vec<(Option<SessionId>, CapsuleState)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn capsule_translation_message(
+    state: CapsuleState,
+    local_translation: bool,
+    source_message: Option<String>,
+    translated_preview: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match (state, local_translation) {
+        (CapsuleState::Recording, true) => {
+            // Explicit empty also clears source text when Shift is pressed
+            // after regular dictation has already shown a preview.
+            Some(translated_preview().unwrap_or_default())
+        }
+        (CapsuleState::Transcribing, true) => None,
+        _ => source_message,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn local_translation_capsule_never_substitutes_original_speech() {
+    let original = Some("中文原文".to_owned());
+    assert_eq!(
+        capsule_translation_message(CapsuleState::Recording, true, original.clone(), || None),
+        Some(String::new())
+    );
+    assert_eq!(
+        capsule_translation_message(CapsuleState::Recording, true, original.clone(), ||
+            Some("English preview.".to_owned())),
+        Some("English preview.".to_owned())
+    );
+    assert_eq!(
+        capsule_translation_message(CapsuleState::Transcribing, true, original.clone(), || None),
+        None
+    );
+    assert_eq!(
+        capsule_translation_message(CapsuleState::Recording, false, original.clone(), || None),
+        original
+    );
+}
+
 pub(super) fn emit_capsule_with_session(
     inner: &Arc<Inner>,
     event_session_id: Option<SessionId>,
@@ -710,8 +750,14 @@ pub(super) fn emit_capsule_with_session(
     let Some(app) = app_opt else { return };
     let session_id = event_session_id.map(|id| id.to_string());
     let translation = inner.translation_modifier_seen.load(Ordering::SeqCst);
+    let prefs = inner.prefs.get();
+    let local_translation = event_session_id.is_some() && translation
+        && crate::local_translation::VoiceWarmup::enabled(&prefs);
+    let message = capsule_translation_message(state, local_translation, message, || {
+        event_session_id.and_then(|owner| super::current_voice_translation_preview(inner, owner))
+    });
     let visible = !matches!(state, CapsuleState::Idle);
-    let show_capsule = inner.prefs.get().show_capsule
+    let show_capsule = prefs.show_capsule
         && std::env::var("LISTENER_TYPE_SUPPRESS_CAPSULE_WINDOW")
             .ok()
             .as_deref()
