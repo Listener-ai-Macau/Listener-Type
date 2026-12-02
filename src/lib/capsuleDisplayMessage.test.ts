@@ -13,7 +13,9 @@ assert.equal(isCapsuleQuotaErrorMessage('今天讨论识别额度不足的问题
 assert.equal(isCapsuleQuotaErrorMessage(undefined), false);
 
 for (const state of ['recording', 'transcribing', 'polishing'] as const) {
-  assert.equal(shouldShowCapsuleNetworkStatus(state), true);
+  assert.equal(shouldShowCapsuleNetworkStatus(state, true), true);
+  assert.equal(shouldShowCapsuleNetworkStatus(state, false), false,
+    'local ASR and other providers do not use the Volcengine connectivity or quota warning');
   assert.equal(shouldShowCapsuleQuotaError(state, true), true,
     'a real quota failure takes display priority over a partial preview or finalization spinner');
   assert.equal(shouldShowCapsuleQuotaError(state, false), false,
@@ -25,10 +27,12 @@ for (const state of ['idle', 'done', 'cancelled', 'error', 'reconnecting'] as co
 }
 
 for (const state of ['idle', 'done', 'cancelled', 'error'] as const) {
-  assert.equal(shouldShowCapsuleNetworkStatus(state), false,
+  assert.equal(shouldShowCapsuleNetworkStatus(state, true), false,
     'a retained network advisory must not reappear above completion or another terminal state');
 }
-assert.equal(shouldShowCapsuleNetworkStatus('reconnecting'), true);
+assert.equal(shouldShowCapsuleNetworkStatus('reconnecting', true), true);
+assert.equal(shouldShowCapsuleNetworkStatus('reconnecting', false), false);
+assert.equal(getCapsuleDisplayMessage('error', 'recordingConnectionFailed'), 'recordingConnectionFailed');
 
 assert.equal(
   getCapsuleDisplayMessage('recording', 'Listener 录音已启动，正在接收音频...'),

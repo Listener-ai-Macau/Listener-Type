@@ -99,7 +99,7 @@ fn same_asr_connection(first: &ActiveAsr, second: &ActiveAsr) -> bool {
 #[must_use = "abandoned ASR setup must not continue opening or attaching audio"]
 pub(super) fn store_asr_for_session(inner: &Arc<Inner>, session_id: SessionId, asr: ActiveAsr) -> bool {
     let (accepted, retired) = {
-        let state = inner.state.lock();
+        let mut state = inner.state.lock();
         let mut slot = inner.asr.lock();
         let aliases_current = slot.as_ref()
             .is_some_and(|current| same_asr_connection(&current.resource, &asr));
@@ -110,6 +110,7 @@ pub(super) fn store_asr_for_session(inner: &Arc<Inner>, session_id: SessionId, a
             // A stale clone cannot cancel a connection still owned by the slot.
             (false, if aliases_current { None } else { Some(asr) })
         } else {
+            state.uses_volcengine_asr = matches!(&asr, ActiveAsr::Volcengine(_));
             let previous = slot.replace(SessionResource::new(session_id, asr));
             (true, if aliases_current { None } else { previous.map(SessionResource::into_inner) })
         }

@@ -155,6 +155,7 @@ mod tests {
             message: Some("这是一段不能进入诊断日志的正文".into()),
             inserted_chars: None,
             translation: false,
+            uses_volcengine_asr: false,
         };
         let record = backend_emit_record(&payload, true, true).to_string();
         assert!(!record.contains("这是一段不能进入诊断日志的正文"));

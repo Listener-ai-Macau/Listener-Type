@@ -168,6 +168,40 @@ async fn question_speech_then_silence_reaches_production_endpoint_without_editor
 
 use crate::coordinator::{PolishPrefetch, PolishPrefetchBuf};
 
+#[test]
+fn volcengine_diagnostics_belong_to_the_registered_recording() {
+    let coordinator = Coordinator::new();
+    let inner = &coordinator.inner;
+    let owner = {
+        let mut state = inner.state.lock();
+        crate::coordinator_state::begin_session_state(&mut state, None, None).unwrap()
+    };
+    let provider = || {
+        super::ActiveAsr::Volcengine(std::sync::Arc::new(
+            crate::asr::volcengine::VolcengineStreamingASR::new(
+                crate::asr::volcengine::VolcengineCredentials {
+                    api_key: String::new(),
+                    app_id: String::new(),
+                    access_token: String::new(),
+                    resource_id: "test".into(),
+                },
+                Vec::new(),
+            ),
+        ))
+    };
+    use crate::coordinator::resources::{store_asr_for_session, take_asr_for_session};
+    assert!(!store_asr_for_session(inner, new_session_id(), provider()));
+    assert!(!inner.state.lock().uses_volcengine_asr);
+    assert!(store_asr_for_session(inner, owner, provider()));
+    assert!(take_asr_for_session(inner, owner).is_some());
+    assert!(inner.state.lock().uses_volcengine_asr);
+
+    let mut state = inner.state.lock();
+    state.phase = super::SessionPhase::Idle;
+    assert_ne!(crate::coordinator_state::begin_session_state(&mut state, None, None), Some(owner));
+    assert!(!state.uses_volcengine_asr);
+}
+
 #[tokio::test]
 async fn asr_handoff_embedded_factory_ignores_a_retired_owner_without_provider_io() {
     let coordinator=Coordinator::new();let owner=new_session_id();let retired=new_session_id();
@@ -330,7 +364,7 @@ fn retired_capsule_publisher_cannot_replace_the_current_backend_snapshot() {
     }
     let recording = CapsulePayload { seq: 20, session_id: Some(current.to_string()),
         state: CapsuleState::Recording, level: 0.2, elapsed_ms: 1100,
-        message: Some("当前正文".into()), inserted_chars: Some(4), translation: false };
+        message: Some("当前正文".into()), inserted_chars: Some(4), translation: false, uses_volcengine_asr: false };
     assert!(crate::coordinator::support::retain_current_capsule_payload(&coordinator.inner, &recording));
     for state in [CapsuleState::Done, CapsuleState::Error, CapsuleState::Cancelled] {
         let late = CapsulePayload { seq: 21, session_id: Some(old.to_string()), state,
@@ -358,7 +392,7 @@ async fn completion_auth_notice_cannot_publish_for_a_replaced_recording() {
     *coordinator.inner.capsule_latest_payload.lock() = Some(CapsulePayload {
         seq: 81, session_id: Some(current.to_string()), state: CapsuleState::Recording,
         level: 0.3, elapsed_ms: 1200, message: Some("新的正文".into()),
-        inserted_chars: Some(4), translation: false,
+        inserted_chars: Some(4), translation: false, uses_volcengine_asr: false,
     });
     let mut notice_claimed = false;
     assert!(!super::publish_dictation_completion_with_notice(
@@ -12048,7 +12082,7 @@ fn capsule_display_toggle_releases_only_visibility_wait_and_preserves_session_an
         .as_ref().unwrap().initial_body_wait_until_audio_ms.is_none());
     let payload = crate::types::CapsulePayload {
         seq: 42, session_id: Some(session_id.to_string()), state: crate::types::CapsuleState::Recording,
-        level: 0.5, elapsed_ms: 1200, message: Some("本人正文".into()), inserted_chars: Some(4), translation: false,
+        level: 0.5, elapsed_ms: 1200, message: Some("本人正文".into()), inserted_chars: Some(4), translation: false, uses_volcengine_asr: false,
     };
     *coordinator.inner.capsule_latest_payload.lock() = Some(payload);
     let mut prefs = coordinator.prefs().get();

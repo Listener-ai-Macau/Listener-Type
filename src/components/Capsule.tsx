@@ -562,9 +562,8 @@ export function Capsule() {
   const [level, setLevel] = useState<number>(isTauri ? 0 : 0.6);
   const [message, setMessage] = useState<string | undefined>(DEV_CAPSULE_PREVIEW_MESSAGE);
   const [translation, setTranslation] = useState<boolean>(false);
-  // 网络状态徽章（2026-09-23）：后端 net-health 分级非 all_good 时在胶囊
-  // 上方挂一枚橙/红小徽章。录音时用户盯的就是胶囊，断网要让他一眼看到；
-  // 托盘图标变色只当辅助（Windows 11 常把托盘折叠进 ^ 隐藏区）。
+  // Ambient reachability and quota diagnostics cover the Volcengine route.
+  const [usesVolcengineAsr, setUsesVolcengineAsr] = useState(false);
   const [netBadge, setNetBadge] = useState<string | null>(null);
   const [netBadgeTone, setNetBadgeTone] = useState<'warn' | 'bad'>('warn');
   const [providerQuotaExceeded, setProviderQuotaExceeded] = useState(false);
@@ -702,6 +701,7 @@ export function Capsule() {
               insertedChars: p.insertedChars ?? null,
               hasMessage: Boolean(p.message),
               translation: p.translation === true,
+              usesVolcengineAsr: p.usesVolcengineAsr === true,
               seq: p.seq,
               sessionId: p.sessionId,
               replayed,
@@ -732,6 +732,7 @@ export function Capsule() {
           clearStopAcknowledgement();
         }
         setState(p.state);
+        setUsesVolcengineAsr(p.usesVolcengineAsr === true);
         if (p.state === 'idle') {
           resetPreviewReveal(true);
           setLevel(0);
@@ -959,6 +960,9 @@ export function Capsule() {
 
   // 离场时用 lastVisibleState 渲染最后一帧内容，避免把 idle 当作 fallback 走到 AudioBars(0)。
   const renderedState: CapsuleState = state === 'idle' ? lastVisibleState : state;
+  const showRecognitionStatus = shouldShowCapsuleNetworkStatus(renderedState, usesVolcengineAsr);
+  const recognitionBadge = showRecognitionStatus ? netBadge : null;
+  const recognitionQuotaExceeded = showRecognitionStatus && providerQuotaExceeded;
 
   return (
     <div
@@ -991,7 +995,7 @@ export function Capsule() {
     >
       {/* 网络状态徽章：断网/识别不可达时挂在胶囊上方（"正在翻译"徽章
           再往上叠一层，两者同现不重叠）。居中定位与入场动画分层。 */}
-      {netBadge && !providerQuotaExceeded && shouldShowCapsuleNetworkStatus(renderedState) && (
+      {recognitionBadge && !recognitionQuotaExceeded && (
         <div
           data-capsule-status="network"
           style={{
@@ -1096,9 +1100,9 @@ export function Capsule() {
         level={leaving ? 0 : level}
         message={message}
         translation={translation}
-        netBadge={netBadge}
+        netBadge={recognitionBadge}
         netBadgeTone={netBadgeTone}
-        providerQuotaExceeded={providerQuotaExceeded}
+        providerQuotaExceeded={recognitionQuotaExceeded}
         stopRequested={!leaving && renderedState === 'recording' && stopRequested}
         stopAcknowledged={!leaving && shouldShowStopAcknowledgement(renderedState, stopAcknowledged)}
         onCancel={onCancel}

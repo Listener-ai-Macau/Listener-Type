@@ -3093,6 +3093,8 @@ pub struct CapsulePayload {
     /// 当前 session 是否处于翻译模式（用户按过 Shift）。前端用它在胶囊顶部
     /// 渲染"正在翻译"标签，让用户立刻知道这次输出会走翻译管线。详见 issue #4。
     pub translation: bool,
+    #[serde(default)]
+    pub uses_volcengine_asr: bool,
 }
 
 /// Snapshot of credentials read from vault — only what the UI needs to know
@@ -3159,6 +3161,7 @@ mod tests {
             message: Some("partial".to_string()),
             inserted_chars: None,
             translation: true,
+            uses_volcengine_asr: true,
         };
 
         let json = serde_json::to_value(payload).unwrap();

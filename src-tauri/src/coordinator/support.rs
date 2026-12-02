@@ -736,15 +736,17 @@ pub(super) fn emit_capsule_with_session(
     ) {
         return;
     }
-    if let Some(owner) = event_session_id {
-        let is_question = {
-            let capture = inner.state.lock();
-            capture.session_id == owner && capture.voice_action == crate::voice_command::VoiceAction::Question
-        };
-        if is_question && state != CapsuleState::Idle {
-            super::qa_voice_capture::present_capture(inner, owner, state, level, message);
-            return;
-        }
+    let (question_owner, uses_volcengine_asr) = {
+        let capture = inner.state.lock();
+        let owner = event_session_id.filter(|owner| *owner == capture.session_id);
+        (
+            owner.filter(|_| capture.voice_action == crate::voice_command::VoiceAction::Question),
+            owner.is_some() && capture.uses_volcengine_asr,
+        )
+    };
+    if let Some(owner) = question_owner.filter(|_| state != CapsuleState::Idle) {
+        super::qa_voice_capture::present_capture(inner, owner, state, level, message);
+        return;
     }
     let app_opt = inner.app.lock().clone();
     let Some(app) = app_opt else { return };
@@ -771,6 +773,7 @@ pub(super) fn emit_capsule_with_session(
                 state,
                 visible,
                 translation,
+                uses_volcengine_asr,
                 show_capsule,
                 message: message.clone(),
                 inserted_chars,
@@ -792,6 +795,7 @@ pub(super) fn emit_capsule_with_session(
         message,
         inserted_chars,
         translation,
+        uses_volcengine_asr,
     };
     // Keep one authoritative display snapshot so a hidden/recreated capsule
     // WebView can catch up after its event listener is re-established. This is
@@ -909,6 +913,7 @@ pub(super) struct CapsuleFrontendRequest {
     pub(super) state: CapsuleState,
     pub(super) visible: bool,
     pub(super) translation: bool,
+    pub(super) uses_volcengine_asr: bool,
     pub(super) show_capsule: bool,
     pub(super) message: Option<String>,
     pub(super) inserted_chars: Option<u32>,
@@ -950,6 +955,7 @@ impl CapsuleUiThrottleState {
                 if let Some(last) = self.last_frontend_request.as_ref() {
                     if last.session_id == request.session_id
                         && matches!(last.state, CapsuleState::Recording)
+                        && last.uses_volcengine_asr == request.uses_volcengine_asr
                         && last
                             .message
                             .as_ref()
@@ -1227,7 +1233,7 @@ mod capsule_host_request_tests {
         let mut latest = CapsulePayload {
             seq: 99, session_id: Some("current".into()), state: CapsuleState::Recording,
             level: 0.2, elapsed_ms: 500, message: Some("newer preview".into()),
-            inserted_chars: None, translation: false,
+            inserted_chars: None, translation: false, uses_volcengine_asr: false,
         };
         assert!(capsule_host_request_is_current(Some(&latest), "current", CapsuleState::Recording, false));
         assert!(!capsule_host_request_is_current(Some(&latest), "old", CapsuleState::Recording, false));

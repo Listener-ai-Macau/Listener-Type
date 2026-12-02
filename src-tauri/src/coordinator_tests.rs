@@ -5760,6 +5760,7 @@ fn capsule_recording_frontend_events_are_throttled() {
         state: CapsuleState::Recording,
         visible: true,
         translation: false,
+        uses_volcengine_asr: false,
         show_capsule: true,
         message: None,
         inserted_chars: None,
@@ -5792,6 +5793,7 @@ fn capsule_recording_diagnostics_are_sampled_but_state_and_text_are_retained() {
         message: None,
         inserted_chars: None,
         translation: false,
+        uses_volcengine_asr: false,
     };
 
     assert!(throttle.should_record_backend_emit(&recording, start));
@@ -5814,6 +5816,7 @@ fn capsule_recording_level_ticks_do_not_replace_preview_payload() {
         state: CapsuleState::Recording,
         visible: true,
         translation: false,
+        uses_volcengine_asr: false,
         show_capsule: true,
         message: Some("preview".to_string()),
         inserted_chars: None,
@@ -5853,6 +5856,7 @@ fn capsule_frontend_state_transition_bypasses_throttle() {
             state: CapsuleState::Recording,
             visible: true,
             translation: false,
+            uses_volcengine_asr: false,
             show_capsule: true,
             message: None,
             inserted_chars: None,
@@ -5865,6 +5869,7 @@ fn capsule_frontend_state_transition_bypasses_throttle() {
             state: CapsuleState::Recording,
             visible: true,
             translation: false,
+            uses_volcengine_asr: false,
             show_capsule: true,
             message: None,
             inserted_chars: None,
@@ -5877,6 +5882,7 @@ fn capsule_frontend_state_transition_bypasses_throttle() {
             state: CapsuleState::Transcribing,
             visible: true,
             translation: false,
+            uses_volcengine_asr: false,
             show_capsule: true,
             message: None,
             inserted_chars: None,
@@ -5896,6 +5902,7 @@ fn capsule_frontend_text_change_bypasses_level_throttle() {
             state: CapsuleState::Recording,
             visible: true,
             translation: false,
+            uses_volcengine_asr: false,
             show_capsule: true,
             message: Some("第一段".to_string()),
             inserted_chars: None,
@@ -5908,6 +5915,7 @@ fn capsule_frontend_text_change_bypasses_level_throttle() {
             state: CapsuleState::Recording,
             visible: true,
             translation: false,
+            uses_volcengine_asr: false,
             show_capsule: true,
             message: Some("第一段".to_string()),
             inserted_chars: None,
@@ -5920,6 +5928,7 @@ fn capsule_frontend_text_change_bypasses_level_throttle() {
             state: CapsuleState::Recording,
             visible: true,
             translation: false,
+            uses_volcengine_asr: false,
             show_capsule: true,
             message: Some("第二段".to_string()),
             inserted_chars: None,
@@ -6053,7 +6062,7 @@ fn qa_card_owns_feedback_and_capsule_idle_rejects_replaced_generation() {
     }
     let payload = crate::types::CapsulePayload {
         seq: 1, session_id: Some(idle_owner.to_string()), state: CapsuleState::Idle,
-        level: 0.0, elapsed_ms: 0, message: None, inserted_chars: None, translation: false,
+        level: 0.0, elapsed_ms: 0, message: None, inserted_chars: None, translation: false, uses_volcengine_asr: false,
     };
     assert!(!support::retain_current_capsule_payload(&coordinator.inner, &payload));
     assert!(coordinator.inner.capsule_latest_payload.lock().is_none());

@@ -869,6 +869,7 @@ export interface CapsulePayload {
   insertedChars: number | null;
   /** 当前 session 是否处于翻译模式（用户已按过 Shift）。详见 issue #4。 */
   translation: boolean;
+  usesVolcengineAsr?: boolean;
 }
 
 export interface CredentialsStatus {
