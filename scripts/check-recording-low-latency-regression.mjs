@@ -122,16 +122,17 @@ if (captureLoopStart < 0) {
   fail("Could not locate active capture loop start token");
 }
 const captureLoop = captureEventsOnly.slice(captureLoopStart);
+const controlPoll = "cleanup.poll_audio_control_requests(&control_rx, heartbeat_due);";
 for (const token of [
   "mpsc::channel::<AudioControlRequest>()",
   "ActiveAudioControlRegistration::install(",
-  "cleanup.poll_audio_control_requests(&control_rx);",
+  controlPoll,
   "rx.recv_timeout(receive_timeout)",
 ]) {
   requireIncludes(captureLoop, token, "Active capture low-latency control channel");
 }
 if (
-  captureLoop.indexOf("cleanup.poll_audio_control_requests(&control_rx);") >
+  captureLoop.indexOf(controlPoll) >
   captureLoop.indexOf("rx.recv_timeout(receive_timeout)")
 ) {
   fail("Active capture must poll audio control requests before waiting for the next BLE notification");
@@ -176,9 +177,16 @@ const controlRequestHandler = section(
 for (const token of ["queued_ms", "active audio control dispatch label={}"]) {
   requireIncludes(controlRequestHandler, token, "Runtime latency evidence logging");
 }
-for (const token of ["poll_pending_audio_control_write", "next_live_audio_control_request", "PendingAudioControlWrite::start"]) {
+for (const token of ["poll_pending_audio_control_write", "self.next_audio_control_request(rx, heartbeat_due)", "PendingAudioControlWrite::start"]) {
   requireIncludes(controlRequestHandler, token, "Control writes must progress asynchronously in the capture poll");
 }
+const selectControlRequest = section(
+  embeddedBle,
+  "fn next_audio_control_request",
+  "fn poll_audio_control_requests",
+  "active audio control request selector",
+);
+requireIncludes(selectControlRequest, "next_live_audio_control_request(rx)", "Control dispatch must ignore expired requests");
 requireExcludes(controlRequestHandler, ".get()", "Capture control dispatch must not wait for a WinRT operation");
 
 requireIncludes(

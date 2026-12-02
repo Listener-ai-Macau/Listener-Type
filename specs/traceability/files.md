@@ -1,6 +1,6 @@
 # File Traceability
 
-Historical file inventory, retained for lookup. It is not a per-change checklist or CI gate. Current regression traceability uses `scripts/regression-guard-commits.json`, exact commits, original failure evidence and the project's single development timeline. The legacy `check:traceability -- --write` command can regenerate this inventory when needed.
+Every tracked code/config/script file must be listed here. Regenerate with `npm run check:traceability -- --write`.
 
 | File | Responsibility | Verification |
 | --- | --- | --- |
@@ -21,6 +21,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `scripts/check-brand-residue.mjs` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-buffered-source-facts-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-buffered-translation-facts-ui.py` | Automation and audits | Node/PowerShell script tests |
+| `scripts/check-capsule-stream-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-capture-control-trace.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-cloud-services.mjs` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-concise-style-choice-ui.py` | Automation and audits | Node/PowerShell script tests |
@@ -64,6 +65,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `scripts/check-long-audio-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-module-budgets.mjs` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-network-health-state.py` | Automation and audits | Node/PowerShell script tests |
+| `scripts/check-offline-three-language-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-offline-wording-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-onboarding-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-ota-transfer-speed-log.mjs` | Automation and audits | Node/PowerShell script tests |
@@ -93,6 +95,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `scripts/check-saved-message-reuse-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-saved-text-drafts-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-selected-usb-exchange.py` | Automation and audits | Node/PowerShell script tests |
+| `scripts/check-settings-navigation-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-style-draft-readiness-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-style-editor-locales-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-style-text-trial-ui.py` | Automation and audits | Node/PowerShell script tests |
@@ -109,6 +112,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `scripts/check-translation-text-trial-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-type-startup-reconnect-speed.ps1` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-ui-clarity-ui.py` | Automation and audits | Node/PowerShell script tests |
+| `scripts/check-ui-consistency-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-unassigned-shortcuts-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-vocabulary-ui.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/check-volcengine-low-latency-preview.mjs` | Automation and audits | Node/PowerShell script tests |
@@ -121,6 +125,9 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `scripts/dirty-change-inventory.json` | Automation and audits | Node/PowerShell script tests |
 | `scripts/listener-1.0.4-requirement-test-map.json` | Automation and audits | Node/PowerShell script tests |
 | `scripts/listener-preproduction-scenarios.json` | Automation and audits | Node/PowerShell script tests |
+| `scripts/listener_release_retention.py` | Automation and audits | Node/PowerShell script tests |
+| `scripts/listener_ui_select.py` | Automation and audits | Node/PowerShell script tests |
+| `scripts/listener_windows_storage.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/multi-speaker-timeline-scenarios.json` | Automation and audits | Node/PowerShell script tests |
 | `scripts/owner-accept-1.0.4-recording-ux.ps1` | Automation and audits | Node/PowerShell script tests |
 | `scripts/performance-baselines.json` | Automation and audits | Node/PowerShell script tests |
@@ -142,6 +149,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `scripts/run-listener-1.0.4-regression.ps1` | Automation and audits | Node/PowerShell script tests |
 | `scripts/run-listener-1.0.4-type-connected-soak.ps1` | Automation and audits | Node/PowerShell script tests |
 | `scripts/run-multi-speaker-timeline-regressions.mjs` | Automation and audits | Node/PowerShell script tests |
+| `scripts/run-offline-regression.py` | Automation and audits | Node/PowerShell script tests |
 | `scripts/run-recording-consumption-physical-validation.ps1` | Automation and audits | Node/PowerShell script tests |
 | `scripts/run-speaker-verification-evaluation.ps1` | Automation and audits | Node/PowerShell script tests |
 | `scripts/run-synthetic-speaker-ab.ps1` | Automation and audits | Node/PowerShell script tests |
@@ -242,13 +250,15 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/asr/cloud_gateway.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/cloud_voiceprint.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/content_consensus.rs` | ASR providers | Provider tests, dictation smoke |
-| `src-tauri/src/asr/content_recovery_assets.rs` | Optional content model download, bounded fingerprinted cache and legacy reuse | Targeted download/cache and installed worker checks |
+| `src-tauri/src/asr/content_recovery_assets.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/content_recovery_worker.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/fixtures/content-consensus-20261006.json` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/frame.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/local/cache.rs` | ASR providers | Provider tests, dictation smoke |
-| `src-tauri/src/asr/local/companion_paraformer.rs` | Windows local ASR | Provider tests, packaged dictation smoke |
-| `src-tauri/src/asr/local/companion_provider.rs` | Windows local ASR | Provider tests, packaged dictation smoke |
+| `src-tauri/src/asr/local/companion_download.rs` | ASR providers | Provider tests, dictation smoke |
+| `src-tauri/src/asr/local/companion_models.rs` | ASR providers | Provider tests, dictation smoke |
+| `src-tauri/src/asr/local/companion_provider.rs` | ASR providers | Provider tests, dictation smoke |
+| `src-tauri/src/asr/local/companion_tail_recovery.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/local/download.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/local/local_provider.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/local/mod.rs` | ASR providers | Provider tests, dictation smoke |
@@ -267,17 +277,17 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/asr/target_speaker_output.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/testdata/source_snapshot_synthetic_frames.json` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/testdata/source_snapshot_synthetic_no_context.json` | ASR providers | Provider tests, dictation smoke |
-| `src-tauri/src/asr/tracked_source_audio.rs` | Retained, unlinked research candidate for source-audio tracking; not a production module or current model-research authorization | Historical candidate bindings in the Listener handoff progress record; no current runtime claim |
-| `src-tauri/src/asr/tracked_source_presence.rs` | Retained, unlinked research candidate for source presence; no default endpoint authority | Historical source/weak-owner failures and withdrawals; not included by the active module graph |
-| `src-tauri/src/asr/tracked_source_worker.rs` | Retained, unlinked research source worker; not reactivated by decoder lifecycle repairs | Historical candidate artifact/source bindings; do not treat file presence as installed functionality |
-| `src-tauri/src/asr/volcengine.rs` | ASR providers, source permissions and raw/audio consumption independent of rendered delivery | Saved native response/endpoint replay, provider revision and capture-boundary contracts |
+| `src-tauri/src/asr/tracked_source_audio.rs` | ASR providers | Provider tests, dictation smoke |
+| `src-tauri/src/asr/tracked_source_presence.rs` | ASR providers | Provider tests, dictation smoke |
+| `src-tauri/src/asr/tracked_source_worker.rs` | ASR providers | Provider tests, dictation smoke |
+| `src-tauri/src/asr/volcengine.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_api_key_live_probe.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_cloud_owner.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_cloud_owner_recorded_fixture.json` | ASR providers | Provider tests, dictation smoke |
-| `src-tauri/src/asr/volcengine_native_cache.rs` | Retained unlinked candidate for capture/enrollment/PCM scoped observations; isolated while the History/clipboard fix is delivered, not compiled in current runtime | Candidate source ZIP and five ownership regressions in handoff work/source-evidence-cause-20261015; no installed interference claim |
-| `src-tauri/src/asr/volcengine_native_identity.rs` | Enrollment-bound RAM natural reference with bounded non-starving acquisition and exact native PCM identity; separates raw activity from mixed context protection without owning STOP | Saved native/PCM replay, weak owner counterexamples, current source and profile lifecycle |
+| `src-tauri/src/asr/volcengine_native_cache.rs` | ASR providers | Provider tests, dictation smoke |
+| `src-tauri/src/asr/volcengine_native_identity.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_owner_gap_fixture.json` | ASR providers | Provider tests, dictation smoke |
-| `src-tauri/src/asr/volcengine_pending_source.rs` | Independent exact-suffix endpoint obligation evidence after body consumption; asynchronous bounded enrollment scoring, with no text deletion or STOP authority | Saved slow-tail and owner-continuation replay; capture/profile reset and detector-positive veto |
+| `src-tauri/src/asr/volcengine_pending_source.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_platform.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_secondary_timing_empty_row_fixture.json` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_snapshot_confirmation.rs` | ASR providers | Provider tests, dictation smoke |
@@ -285,17 +295,17 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/asr/volcengine_snapshot_runtime_tests.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_snapshot_timing_fixture.json` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_source_snapshot.rs` | ASR providers | Provider tests, dictation smoke |
-| `src-tauri/src/asr/volcengine_speaker_ledger.rs` | Ordinary ASR source revisions, separate identity/activity protection and dual-evidence foreign tail projection | Owner preservation, valid empty occurrences, source revision, overlap and late positive evidence |
+| `src-tauri/src/asr/volcengine_speaker_ledger.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_speaker_partition.rs` | ASR providers | Provider tests, dictation smoke |
-| `src-tauri/src/asr/volcengine_transcript.rs` | Native row/word rendering reconciliation, recognition confirmation and transcript merging | Provider transcript contracts and saved missing-row response replay |
+| `src-tauri/src/asr/volcengine_transcript.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/volcengine_untimed_merge.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/wav.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/asr/whisper.rs` | ASR providers | Provider tests, dictation smoke |
 | `src-tauri/src/audio_mute.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/audio_transport_codec.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/capsule_log.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/capsule_overlay.rs` | Non-activating Windows capsule Z-order observer | Native overlap/demotion/event regression and release build |
-| `src-tauri/src/capsule_placement.rs` | Capsule position and persistence | Build and targeted geometry/persistence tests |
+| `src-tauri/src/capsule_overlay.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/capsule_placement.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/cli.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/combo_hotkey.rs` | Global hotkeys | Hotkey tests and manual smoke |
 | `src-tauri/src/commands/audio_file_trial.rs` | Core app | Build and targeted tests |
@@ -316,32 +326,33 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/commands/style_trial_delivery.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/commands_tests.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation.rs` | Dictation lifecycle, current-cursor tail append, witnessed middle supplementation and complete recovery retention | Build and saved continuation/final-delivery regressions |
+| `src-tauri/src/coordinator/dictation.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_asr_selection.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_capture_control_trace.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_content_probe.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_delivery_diagnostics.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_device_ai.rs` | Session-owned, revision-ordered device processing hints; conditional guard/timer cleanup | Build; queued stale/reordered hint and warning-preservation regressions |
-| `src-tauri/src/coordinator/dictation_embedded_candidate_begin.rs` | Candidate initialization with independent complete-local-intent state | Complete-intent behavioral regressions and product build |
+| `src-tauri/src/coordinator/dictation_device_ai.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/coordinator/dictation_embedded_candidate_begin.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_embedded_detector_init.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_embedded_stream.rs` | BLE candidate lifecycle, shared phrase admission and recording handoff | Wake continuation, source provenance and terminal/live regressions |
+| `src-tauri/src/coordinator/dictation_embedded_stream.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_embedded_stream_completion.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_embedded_stream_session.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_embedded_submit.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_endpoint_clock.rs` | Owner endpoint, unresolved recognition obligations, activity-bound settling and matching editor receipt ownership | Build and affected recognition/activity/dispatch/receipt regressions |
+| `src-tauri/src/coordinator/dictation_endpoint_clock.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_endpoint_policy.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_endpoint_probe.rs` | Retained, unlinked research endpoint probe, separate from the installed coordinator | Historical modeled receipts and source-evidence limitations; no editor or physical STOP claim |
+| `src-tauri/src/coordinator/dictation_endpoint_probe.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_input_health.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/coordinator/dictation_local_live_phrase.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_local_microphone.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_local_speech_activity.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_microphone_endpoint.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_native_composition.rs` | Revisable Owner editor range, immutable committed prefix, fresh native confirmation and session-scoped input failure finalization | Saved complete provider-to-editor replay, range revocation and receipt clock regressions |
+| `src-tauri/src/coordinator/dictation_native_composition.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_native_endpoint_diagnostic.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_pending_tail_tests.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_preview.rs` | Raw consumption transaction, rendered reconciliation, native confirmation and source-bound continuation | Saved native/rendered-prefix replay, display transforms, delivery/rollback and timed continuation |
+| `src-tauri/src/coordinator/dictation_preview.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_session.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_streaming_composition.rs` | Optional TSF composition using revisable Owner snapshots and native commit/cancel ownership | Affected delivery and native composition regressions |
-| `src-tauri/src/coordinator/dictation_target_speaker_update.rs` | Physical STOP admission with current presence and pending-body revalidation | Build and affected STOP admission contracts |
+| `src-tauri/src/coordinator/dictation_streaming_composition.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/coordinator/dictation_target_speaker_update.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_tests.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_volcengine_callbacks.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_wake_capture_startup.rs` | Core app | Build and targeted tests |
@@ -349,14 +360,14 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/coordinator/dictation_wake_diagnostics.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_wake_fusion.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_wake_fusion_core.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_wake_keyword_check.rs` | Candidate-owned asynchronous keyword assessment, frozen PCM/candidate identity and decoder-only rejection | Retained false-wake helper/candidate replay; pending, stale input, complete intent and worker-unavailable behavior |
-| `src-tauri/src/coordinator/dictation_wake_keyword_check_tests.rs` | Regression evidence for asynchronous keyword assessment and retained ordinary-speech failure | Targeted candidate lifecycle and actual helper IPC live/terminal replay; no editor or device control |
-| `src-tauri/src/coordinator/dictation_wake_owner_gate.rs` | Shared live/terminal complete-intent qualification and separate owner arbitration | Complete-intent behavioral regressions and product build |
-| `src-tauri/src/coordinator/dictation_wake_polish.rs` | Candidate state, immutable local phrase proof and accepted control-prefix propagation in every transcript mode | Accepted activation/source-coordinate regressions and product build |
+| `src-tauri/src/coordinator/dictation_wake_keyword_check.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/coordinator/dictation_wake_keyword_check_tests.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/coordinator/dictation_wake_owner_gate.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/coordinator/dictation_wake_polish.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_wake_prefix_retry.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_wake_recovery_task.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_wake_recovery_task_tests.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/dictation_wake_verification_source.rs` | Wake verification provenance and input-bound complete local command proof | Complete-intent behavioral regressions and product build |
+| `src-tauri/src/coordinator/dictation_wake_verification_source.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/dictation_wake_verification_source_tests.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/embedded_ble_runtime.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/hotkey_device_runtime.rs` | Global hotkeys | Hotkey tests and manual smoke |
@@ -375,7 +386,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/coordinator/recording_gate.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/resources.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator/source_integrity.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/coordinator/support.rs` | Shared capsule publishing with current-session cache ownership | Build and retired publisher regression |
+| `src-tauri/src/coordinator/support.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator_state.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/coordinator_tests.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/correction.rs` | Core app | Build and targeted tests |
@@ -393,7 +404,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/embedded_ble/windows_ble/notify_open.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/embedded_ble/windows_ble/ota_open.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/embedded_ble/windows_ble/ota_transfer.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/embedded_ble/windows_ble/ota_wire.rs` | Negotiated bounded OTA transport encoding; canonical image integrity | OTA wire codec and capability tests |
+| `src-tauri/src/embedded_ble/windows_ble/ota_wire.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/embedded_ble/windows_ble/pairing.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/embedded_ble/windows_ble/pnp_cache.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/embedded_ble/windows_ble/recording_control.rs` | Core app | Build and targeted tests |
@@ -406,9 +417,9 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/history_metadata.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/hotkey.rs` | Global hotkeys | Hotkey tests and manual smoke |
 | `src-tauri/src/insertion.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/insertion/clipboard_handoff.rs` | Clipboard transport, actual receipts and continuous native session-range ownership | Paste receipt, retention, changed-editor and source-supplement regressions |
+| `src-tauri/src/insertion/clipboard_handoff.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/insertion/clipboard_handoff/native_recording_retention_test.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/insertion/clipboard_handoff/native_supplement_test.rs` | Explicit original-renderer replay of saved source supplementation through the production worker and native adapter | Requires idle clipboard, fixture process ownership and an actual native edit receipt; no cloud or spoken re-recording |
+| `src-tauri/src/insertion/clipboard_handoff/native_supplement_test.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/lib.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/llm_gemini.rs` | Polish providers | Rust unit tests, provider smoke |
 | `src-tauri/src/local_translation.rs` | Core app | Build and targeted tests |
@@ -425,19 +436,19 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/permissions.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/persistence.rs` | Local data and style packs | Rust unit tests, local import/export smoke |
 | `src-tauri/src/persistence/credential_scope.rs` | Local data and style packs | Rust unit tests, local import/export smoke |
-| `src-tauri/src/personal_vad.rs` | Exact sample coverage, original-coordinate context publication, typed projection/endpoint identity permissions and complete-history reconciliation | Packet/batch continuity, pending revisions, owner vetoes, partial-snapshot protection and editor-receipt timing |
-| `src-tauri/src/personal_vad_queue.rs` | Byte-bounded, source-coordinate personal activity mailbox; generation-owned publication and consumer lifetime | Original 54-second startup PCM, overrun/gap retirement, partial-chunk source windows and consumer unwind |
-| `src-tauri/src/personal_vad_windows.rs` | Same-window bounded parallel activity/identity inference; frozen enrollment and separate qualified projection/endpoint histories | Native score parity, selected private-history model replay, premature-stop preservation, foreign-tail submission and build |
+| `src-tauri/src/personal_vad.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/personal_vad_queue.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/personal_vad_windows.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/polish.rs` | Polish providers | Rust unit tests, provider smoke |
-| `src-tauri/src/protected_voice_profile.rs` | Atomic publication of a complete enrollment generation | Failed writes, binding integrity and replacement/delete regressions |
+| `src-tauri/src/protected_voice_profile.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/qa_calendar_context.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/qa_hotkey.rs` | Global hotkeys | Hotkey tests and manual smoke |
 | `src-tauri/src/qa_overlay_layout.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/recorder.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/recorder/acceptance_microphone.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/saved_text_drafts.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/selection.rs` | Shared native editor identity, readback and exact owned suffix selection adapter | Native range and focused-input validation; macOS runtime validation required on macOS |
-| `src-tauri/src/selection/windows_uia.rs` | Bounded UIA editor permission, native identity and exact owned suffix selection | Windows source-supplement and focused-input validation |
+| `src-tauri/src/selection.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/selection/windows_uia.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/sensitive_diagnostics.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/shortcut_binding.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/shortcut_dispatch.rs` | Core app | Build and targeted tests |
@@ -445,20 +456,21 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/src/speaker_diarization_native.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/speaker_identity_eres.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/speaker_source_capture.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/speaker_verification.rs` | Wake/body/separator/personal activity banks, atomic reference snapshots, distinct projection/endpoint identity permissions and legacy loading | Model/frontend/phrase isolation, legacy compatibility, inconclusive-versus-strong endpoint identity and build |
-| `src-tauri/src/speech_decision_kernel.rs` | Shared phrase intent, owner access and text/session decisions | Evidence separation and affected decision regressions |
+| `src-tauri/src/speaker_verification.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/speech_decision_kernel.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/speech_signal_quality.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/speech_vad_windows.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/startup_evidence.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/timeline.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/transcript_boundary.rs` | Raw/rendered source mapping and native final append versus owned-range supplementation | Saved continuation/omission, multilingual rendering, correction expansion and ambiguous-source regressions |
+| `src-tauri/src/transcript_boundary.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/tray_locale.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/types.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/unicode_keystroke.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/voice_command.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/wake_admission_diagnostics.rs` | Core app | Build and targeted tests |
-| `src-tauri/src/wake_phrase.rs` | Sensitive complete-keyword and recall streams, detector/recorded-recall origins, exact recall input and audio coordinates | Native continuation, recorded-recall admission, near-phrase controls and audio-boundary regressions |
-| `src-tauri/src/wake_phrase_competition.rs` | Same-source competing keyword paths using complete native timestamps and per-stream keyword graphs | Complete raw/enhanced agreement, same acoustic occurrence and retained false-wake comparison |
+| `src-tauri/src/wake_multilingual.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/wake_phrase.rs` | Core app | Build and targeted tests |
+| `src-tauri/src/wake_phrase_competition.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/wake_voice_commands.rs` | Core app | Build and targeted tests |
 | `src-tauri/src/windows_ime_ipc.rs` | Windows IME insertion | Windows static and runtime smoke |
 | `src-tauri/src/windows_ime_profile.rs` | Windows IME insertion | Windows static and runtime smoke |
@@ -493,7 +505,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src-tauri/vendor/qwen-asr/qwen_asr_tokenizer.h` | Vendored local ASR engine | Cargo check and local ASR smoke |
 | `src-tauri/wix/listener-type-ime-cleanup.wxs` | Windows IME insertion | Windows static and runtime smoke |
 | `src-tauri/wix/listener-type-ime.wxs` | Windows IME insertion | Windows static and runtime smoke |
-| `src/App.tsx` | Main-window initialization, kept outside overlay import graphs | Frontend build and window-entry dependency checks |
+| `src/App.tsx` | Core app | Build and targeted tests |
 | `src/components/AudioFileTrial.tsx` | React UI | TypeScript build and visual smoke |
 | `src/components/AutoUpdate.tsx` | React UI | TypeScript build and visual smoke |
 | `src/components/AutoUpdateGate.tsx` | React UI | TypeScript build and visual smoke |
@@ -514,8 +526,6 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src/components/MarketplaceModal.tsx` | React UI | TypeScript build and visual smoke |
 | `src/components/Onboarding.tsx` | React UI | TypeScript build and visual smoke |
 | `src/components/PoliteEditSuggestions.tsx` | React UI | TypeScript build and visual smoke |
-| `src/components/ProviderPurposePanels.css` | React UI | TypeScript build and visual smoke |
-| `src/components/ProviderPurposePanels.tsx` | React UI | TypeScript build and visual smoke |
 | `src/components/ProviderSettingsDialog.tsx` | React UI | TypeScript build and visual smoke |
 | `src/components/ProviderSetupGuide.tsx` | React UI | TypeScript build and visual smoke |
 | `src/components/QaAnswerDraftSave.tsx` | React UI | TypeScript build and visual smoke |
@@ -575,7 +585,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src/lib/capsuleDisplayMessage.test.ts` | Core app | Build and targeted tests |
 | `src/lib/capsuleDisplayMessage.ts` | Core app | Build and targeted tests |
 | `src/lib/capsuleEventOrdering.test.ts` | Core app | Build and targeted tests |
-| `src/lib/capsuleEventOrdering.ts` | Capsule sequence and superseded-session display ownership | Build and saved cross-session ordering reproduction |
+| `src/lib/capsuleEventOrdering.ts` | Core app | Build and targeted tests |
 | `src/lib/capsuleLayout.test.ts` | Core app | Build and targeted tests |
 | `src/lib/capsuleLayout.ts` | Core app | Build and targeted tests |
 | `src/lib/capsulePreviewRules.test.ts` | Core app | Build and targeted tests |
@@ -612,6 +622,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src/lib/hotkeyRecorder.ts` | Global hotkeys | Hotkey tests and manual smoke |
 | `src/lib/ipc.ts` | Core app | Build and targeted tests |
 | `src/lib/localAsr.ts` | Core app | Build and targeted tests |
+| `src/lib/localTranslation.test.ts` | Core app | Build and targeted tests |
 | `src/lib/localTranslation.ts` | Core app | Build and targeted tests |
 | `src/lib/longAudio.test.ts` | Core app | Build and targeted tests |
 | `src/lib/longAudio.ts` | Core app | Build and targeted tests |
@@ -647,11 +658,11 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src/lib/vocab-presets.json` | Core app | Build and targeted tests |
 | `src/lib/vocabPresetPresentation.ts` | Core app | Build and targeted tests |
 | `src/lib/vocabPresets.ts` | Core app | Build and targeted tests |
-| `src/lib/voiceprintEnrollmentUi.test.ts` | Regress storage failures without requesting new speech or blaming audio | Node TypeScript test |
-| `src/lib/voiceprintEnrollmentUi.ts` | Map enrollment failure stages to recording or saving actions | Enrollment failure action regression and frontend build |
+| `src/lib/voiceprintEnrollmentUi.test.ts` | Core app | Build and targeted tests |
+| `src/lib/voiceprintEnrollmentUi.ts` | Core app | Build and targeted tests |
 | `src/lib/windowHotkeyFallback.test.ts` | Core app | Build and targeted tests |
 | `src/lib/windowHotkeyFallback.ts` | Core app | Build and targeted tests |
-| `src/main.tsx` | Select and preload one window entry during i18n preparation | Compiled overlay dependency graph and frontend build |
+| `src/main.tsx` | Core app | Build and targeted tests |
 | `src/pages/History.css` | React UI | TypeScript build and visual smoke |
 | `src/pages/History.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/LocalAsr.tsx` | React UI | TypeScript build and visual smoke |
@@ -661,7 +672,7 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src/pages/QaPanel.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/SelectionAsk.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/Settings.tsx` | React UI | TypeScript build and visual smoke |
-| `src/pages/SettingsVisual.tsx` | Development-only settings visual entry | Frontend build |
+| `src/pages/SettingsVisual.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/Style.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/Tools.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/Translation.tsx` | React UI | TypeScript build and visual smoke |
@@ -679,11 +690,12 @@ Historical file inventory, retained for lookup. It is not a per-change checklist
 | `src/pages/settings/RecordingSection.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/settings/ShortcutsSection.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/settings/VoiceprintEnrollmentWizard.tsx` | React UI | TypeScript build and visual smoke |
+| `src/pages/settings/WakePhraseMode.tsx` | React UI | TypeScript build and visual smoke |
 | `src/pages/settings/shared.tsx` | React UI | TypeScript build and visual smoke |
 | `src/state/DevicePageNavigationContext.ts` | Core app | Build and targeted tests |
 | `src/state/HotkeySettingsContext.tsx` | Core app | Build and targeted tests |
 | `src/state/useAppState.ts` | Core app | Build and targeted tests |
-| `src/state/useDarkMode.ts` | Shared window theme and listener ownership without main-shell imports | Frontend build and window-entry dependency checks |
+| `src/state/useDarkMode.ts` | Core app | Build and targeted tests |
 | `src/styles/global.css` | Design system | Visual smoke |
 | `src/styles/tokens.css` | Design system | Visual smoke |
 | `src/types/tauri-plugin-autostart.d.ts` | Core app | Build and targeted tests |

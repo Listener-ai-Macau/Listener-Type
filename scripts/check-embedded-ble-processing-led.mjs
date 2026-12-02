@@ -128,7 +128,7 @@ for (const token of [
   "mpsc::channel::<AudioControlRequest>()",
   "ActiveAudioControlRegistration::install(",
   "control_tx",
-  "cleanup.poll_audio_control_requests(&control_rx)",
+  "cleanup.poll_audio_control_requests(&control_rx, heartbeat_due)",
   "poll_pending_audio_control_write",
   "active audio control dispatch label={}",
 ]) {
