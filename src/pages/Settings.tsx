@@ -4,13 +4,14 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Btn, Card, PageHeader } from './_atoms';
+import { Btn, Card, Collapsible, PageHeader } from './_atoms';
 import { RecordingSection } from './settings/RecordingSection';
 import { DeviceSection } from './settings/DeviceSection';
 import { ProvidersSection } from './settings/ProvidersSection';
 import { ShortcutsSection } from './settings/ShortcutsSection';
 import { AdvancedSection } from './settings/AdvancedSection';
 import { LocalAsr } from './LocalAsr';
+import { VoiceTranslationSettings } from './settings/VoiceTranslationSettings';
 
 export { Toggle } from './settings/shared';
 export { AboutUpdateControl } from './settings/AboutUpdateControl';
@@ -170,6 +171,11 @@ export function Settings({ embedded = false, initialSection = 'recording', initi
               </span>
             </Card>}
             <RecordingSection onSetupListener={onSetupListener} />
+            <div data-recording-setup="voice-translation">
+              <Collapsible title={t('settingsOrganization.voiceTranslation')} deferMount>
+                <VoiceTranslationSettings onOpenShortcuts={() => setSection('shortcuts')} />
+              </Collapsible>
+            </div>
           </>}
           {section === 'device' && <DeviceSection />}
           {section === 'providers' && <ProvidersSection onOpenLocalAsr={() => {

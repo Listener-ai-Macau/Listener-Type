@@ -53,7 +53,6 @@ const NAV_BASE: Array<Omit<NavItem, 'name'>> = [
   { id: 'history', icon: 'history', cmp: History },
   { id: 'vocab', icon: 'vocab', cmp: Vocab },
   { id: 'style', icon: 'style', cmp: Style },
-  { id: 'translation', icon: 'translate', cmp: Translation },
   { id: 'selectionAsk', icon: 'selectionAsk', cmp: SelectionAsk },
 ];
 const PRIMARY_NAV: Array<{ id: AppTab; icon: string }> = [
@@ -477,7 +476,7 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
                 />
               ) : currentTab === 'tools' ? (
                 <Tools onOpen={setCurrentTab} onTryText={() => openQuickTrial()}
-                  onOpenAudioFile={() => setAudioFileOpen(true)} onOpenSavedDrafts={() => setSavedDraftsOpen(true)} />
+                  onOpenAudioFile={() => setAudioFileOpen(true)} />
               ) : (
                 <>
                   {isToolTab(currentTab) && <button type="button" onClick={() => {
@@ -490,7 +489,7 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
                     <Icon name="chevLeft" size={14} />{t(isRecordingSetup ? 'settings.sections.recording' : 'nav.tools')}
                   </button>}
                   {currentTab === 'history' ? <History onOpenSavedDrafts={() => setSavedDraftsOpen(true)} savedDraftsOpen={savedDraftsOpen} />
-                    : currentTab === 'translation' ? <Translation onOpenShortcuts={() => openSettings('shortcuts')} />
+                    : currentTab === 'translation' ? <Translation onClose={() => setCurrentTab('tools')} />
                       : <Page />}
                 </>
               )}

@@ -201,7 +201,7 @@ export const zhTW: typeof zhCN = {
     description: "按需要選擇一個工具。",
     style: "選擇語音轉成文字後的表達方式。",
     vocab: "協助辨識姓名、專有名詞和常用術語。",
-    translation: '試譯一段文字，或把說的話翻成另一種語言。',
+    translation: '把一段文字翻成另一種語言。',
     selectionAsk: "說出問題，讓 AI 回答；也可參考選取文字。",
   },
   nav: {

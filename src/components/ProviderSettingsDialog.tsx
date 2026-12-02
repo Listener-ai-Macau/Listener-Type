@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ProvidersSection } from '../pages/settings/ProvidersSection';
+import { Settings } from '../pages/Settings';
 import { Btn } from '../pages/_atoms';
 import { providerWriteRevision, waitForProviderWrites } from '../lib/providerWriteBarrier';
 import './StyleTextTrial.css';
@@ -11,7 +11,7 @@ export function ProviderSettingsDialog({ kind, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const title = t(kind === 'text' ? 'style.trial.providers' : 'audioFile.settings');
+  const title = t('settings.sections.providers');
   const copy = kind === 'text' ? 'style.trial' : 'audioFile';
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -49,9 +49,9 @@ export function ProviderSettingsDialog({ kind, onClose }: {
         : kind === 'text' ? 'guidedSetup.backToText' : 'guidedSetup.backToAudio')}</Btn>
     </div>
     <p className="ol-style-trial-hint">{t(`${copy}.setupReturn`)}</p>
-    <fieldset disabled={saving} style={{ border: 0, padding: '0 4px 12px 0', margin: 0, minWidth: 0, minHeight: 0, overflowY: 'auto' }}>
-      <ProvidersSection textOnly={kind === 'text'}
-        speechOnly={kind === 'speech'} />
+    <fieldset disabled={saving} style={{ display: 'flex', flexDirection: 'column', flex: 1, border: 0,
+      padding: 0, margin: 0, minWidth: 0, minHeight: 0 }}>
+      <Settings embedded initialSection="providers" initialProviderFocus={kind === 'text' ? 'llm' : undefined} />
     </fieldset>
     {failed && <div role="alert"><p>{t(`${copy}.setupSaveFailed`)}</p>
       <Btn variant="ghost" onClick={finishClose}>{t(`${copy}.setupCloseAnyway`)}</Btn>

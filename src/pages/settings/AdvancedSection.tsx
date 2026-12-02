@@ -121,11 +121,38 @@ function StartupSettings() {
   );
 }
 
+function QuestionHistorySetting() {
+  const { t } = useTranslation();
+  const { prefs, updatePrefs } = useHotkeySettings();
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!prefs) return null;
+
+  const save = async (qaSaveHistory: boolean) => {
+    setSaving(true);
+    setFailed(false);
+    try {
+      await updatePrefs(current => ({ ...current, qaSaveHistory }));
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <Card>
+    <SettingRow label={t('selectionAsk.history.title')} desc={t('qaPreparation.historyHelp')}>
+      <Toggle on={prefs.qaSaveHistory} disabled={saving} onToggle={next => void save(next)} />
+    </SettingRow>
+    {failed && <p role="alert">{t('selectionAsk.save.historySaveFailed')}</p>}
+  </Card>;
+}
+
 export function AdvancedSection({ showPermissionsInitially }: { showPermissionsInitially: boolean }) {
   const { t } = useTranslation();
   return (
     <>
       <StartupSettings />
+      <QuestionHistorySetting />
       <div data-advanced-section="language"><LanguageSection /></div>
       <div data-advanced-section="permissions">
         <Collapsible title={t('settings.permissions.title')} defaultOpen={showPermissionsInitially} deferMount>

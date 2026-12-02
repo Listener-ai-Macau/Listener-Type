@@ -30,7 +30,7 @@ function withDraftOriginName(origin: string, suffix: string): string {
   return prefix ? `${prefix} · ${suffix}` : suffix;
 }
 
-export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, taskControl, prepareShorter, translationTarget, onTranslationTargetChange, onRefineTranslation, initialTranslationEngine, initialTranslationSource, initialTranslationQuality, inputOriginName, inputOriginal, suspended = false, onOpenSavedDraft, draft, onDraftChange, onClose }: {
+export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, taskControl, prepareShorter, translationTarget, onTranslationTargetChange, onTranslationOutputChange, onRefineTranslation, initialTranslationEngine, initialTranslationSource, initialTranslationQuality, inputOriginName, inputOriginal, suspended = false, onOpenSavedDraft, draft, onDraftChange, onClose }: {
   pack: StylePack;
   packs?: StylePack[];
   onSelectPack?: (id: string) => void;
@@ -39,6 +39,7 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
   prepareShorter?: () => Promise<StylePack>;
   translationTarget?: string;
   onTranslationTargetChange?: (language: string) => void;
+  onTranslationOutputChange?: (language: string) => void;
   onRefineTranslation?: () => void;
   initialTranslationEngine?: TranslationEngine;
   initialTranslationSource?: string;
@@ -57,6 +58,7 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
   const [localLibrary, setLocalLibrary] = useState<{ id: string; onUnavailable: (id: string) => void } | null>(null);
   const [keyPhrase, setKeyPhrase] = useState<string | null>(null);
   const [providersOpen, setProvidersOpen] = useState(false);
+  const changeTranslationOutput = onTranslationOutputChange ?? onTranslationTargetChange;
   const modalSuspended = suspended || localLibrary !== null || keyPhrase !== null || providersOpen;
   const [translationOriginName, setTranslationOriginName] = useState(inputOriginName ?? '');
   const [translationEngine, setTranslationEngine] = useState<TranslationEngine>(initialTranslationEngine ?? 'local');
@@ -568,11 +570,11 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
             { value: 'translate', label: t('textWorkspace.translationTask') },
           ]} />
       </label>}
-      {onTranslationTargetChange && translationTarget && <label className="ol-style-trial-picker" data-translation-output-choice>
+      {changeTranslationOutput && translationTarget && <label className="ol-style-trial-picker" data-translation-output-choice>
         <span>{t('translation.outputLanguage')}</span>
         <SelectLite ariaLabel={t('translation.outputLanguage')} value={translationTarget}
           disabled={pending || copying || delivering || draftSaving || styleChangePending || translationPreparing}
-          onChange={onTranslationTargetChange}
+          onChange={changeTranslationOutput}
           options={(offline ? localTranslationTargets(SUPPORTED_LANGUAGES) : SUPPORTED_LANGUAGES)
             .map(language => ({ value: language, label: language === 'yue' ? translationLanguageLabel(language, i18n.language) : language }))} />
       </label>}

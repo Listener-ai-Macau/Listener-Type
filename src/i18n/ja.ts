@@ -203,7 +203,7 @@ export const ja: typeof zhCN = {
     description: "必要なときにツールを選べます。",
     style: "音声を文章にするときの表現を選びます。",
     vocab: "名前や専門用語の認識を補助します。",
-    translation: '文章を翻訳したり、話した内容を別の言語に変換したりできます。',
+    translation: '入力した文章を別の言語に翻訳します。',
     selectionAsk: "音声で AI に質問します。選択テキストは任意の参考情報です。",
   },
   nav: {
