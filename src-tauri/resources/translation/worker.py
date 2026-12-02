@@ -49,6 +49,15 @@ def split_numbered_list_prefix(value):
     return prefix, value[len(prefix):]
 
 
+def chinese_clause_units(sentence):
+    """Use repeated spaces between long Han runs as boundaries in unpunctuated notes."""
+    gaps = list(re.finditer(r'(?<=[\u3400-\u9fff]{4})[ \t\u3000]+(?=[\u3400-\u9fff]{4})', sentence))
+    if len(gaps) < 2:
+        return [sentence]
+    ends = [0, *(gap.end() for gap in gaps), len(sentence)]
+    return [sentence[start:end] for start, end in zip(ends, ends[1:])]
+
+
 def translate(request):
     # Windows' extension discovery can otherwise omit a .pyd at MAX_PATH,
     # reporting a misleading circular import. The customer profile/cache may
@@ -86,6 +95,8 @@ def translate(request):
         # Even a short two-sentence source can collapse to its last sentence.
         # Keep every sentence as a separate unit regardless of token count.
         sentences = translation_sentences(value)
+        if source == 'zh':
+            sentences = [unit for sentence in sentences for unit in chinese_clause_units(sentence)]
         chunks = []
         for sentence in sentences:
             tokens = tokenizer.encode(sentence, out_type=str)
@@ -127,7 +138,12 @@ def translate(request):
         # "1.5" do not match because the marker requires following space.
         prefix, body = split_numbered_list_prefix(value)
         translated, _ = preserve_explicit_years(body, paragraph(body), source)
+        if source == 'zh':
+            translated = preserve_next_weekdays(body, translated)
         translated, _ = preserve_explicit_times(body, translated, source)
+        if source == 'zh':
+            # The last dot of a.m./p.m. also serves as a sentence terminator.
+            translated = re.sub(r'\b([ap]\.m\.)\.(?!\.)', r'\1', translated, flags=re.I)
         require_signed_numbers(body, translated)
         require_no_invented_dollar(body, translated, source)
         output.append(prefix + body[:len(body) - len(body.lstrip())] + translated + body[len(body.rstrip()):])

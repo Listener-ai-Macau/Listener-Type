@@ -393,7 +393,7 @@ export const zhTW: typeof zhCN = {
     pressPrefix: '按',
     pressSuffix: '開始錄音',
     asrKind: '語音辨識',
-    llmKind: '文字處理',
+    llmKind: '雲端文字處理',
     asrName: '火山引擎',
     asrSubname: 'bigmodel',
     llmName: 'OpenAI 兼容',

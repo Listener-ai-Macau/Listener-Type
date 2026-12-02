@@ -351,7 +351,7 @@ export const ja: typeof zhCN = {
     pressPrefix: '押す',
     pressSuffix: 'で録音開始',
     asrKind: '音声認識',
-    llmKind: 'テキスト処理',
+    llmKind: 'クラウドテキスト処理',
     asrName: 'Volcengine',
     asrSubname: 'bigmodel',
     llmName: 'OpenAI 互換',

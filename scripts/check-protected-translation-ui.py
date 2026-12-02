@@ -11,7 +11,7 @@ with sync_playwright() as p:
    r=route.fetch();s=r.text();old='if (!isTauri) {\n    return mock();\n  }';assert s.count(old)==1;route.fulfill(response=r,body=s.replace(old,'if (!isTauri) {\n    return window.__fixture(cmd,args,mock);\n  }',1))
   page.route(re.compile(r'/src/lib/ipc\.ts(?:\?.*)?$'),fixture);page.goto(args.url,wait_until='networkidle')
   page.get_by_role('button',name='Chinese ↔ English on this PC',exact=True).click();d=page.get_by_role('dialog')
-  source=d.locator('.ol-style-trial-input');source.fill('小林，请确认。');d.get_by_role('button',name='Use Chinese as the source',exact=True).click()
+  source=d.locator('.ol-style-trial-input');source.fill('小林，请确认。');d.get_by_role('button',name='Mandarin',exact=True).click()
   box=d.locator('[data-protected-translation-terms]');box.locator('summary').click();box.get_by_role('textbox').fill('小林')
   assert page.evaluate('window.__calls.length')==0
   d.get_by_role('button',name='Translate',exact=True).click();result=d.get_by_role('textbox',name='Result text',exact=True)

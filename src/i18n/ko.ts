@@ -351,7 +351,7 @@ export const ko: typeof zhCN = {
     pressPrefix: '누르기',
     pressSuffix: '녹음 시작',
     asrKind: '음성 인식',
-    llmKind: '텍스트 처리',
+    llmKind: '클라우드 텍스트 처리',
     asrName: 'Volcengine',
     asrSubname: 'bigmodel',
     llmName: 'OpenAI 호환',

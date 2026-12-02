@@ -391,7 +391,7 @@ export const zhCN = {
     pressPrefix: '按',
     pressSuffix: '开始录音',
     asrKind: '语音识别',
-    llmKind: '文字处理',
+    llmKind: '云端文字处理',
     asrName: '火山引擎',
     asrSubname: 'bigmodel',
     llmName: 'OpenAI 兼容',

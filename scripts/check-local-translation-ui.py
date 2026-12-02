@@ -103,7 +103,7 @@ with sync_playwright() as pw:
   source_picker=page.get_by_role('combobox',name='Original language',exact=True)
   expect(page.locator('[data-style-trial-title]')).to_have_text('Translate to English')
   expect(source_picker).to_have_attribute('value', '')
-  expect(page.locator('[data-local-source-suggestion]')).to_contain_text('contains Han characters')
+  expect(page.locator('[data-local-source-suggestion]')).to_contain_text('choose Mandarin or Cantonese')
   for foreign in ['今日は会議です。','회의는 내일입니다.','This is a draft.']:
    page.locator('.ol-style-trial-input').fill(foreign)
    expect(page.locator('[data-local-source-suggestion]')).to_have_count(0)
@@ -113,7 +113,7 @@ with sync_playwright() as pw:
   expect(page.locator('[data-local-source-suggestion]')).to_have_count(0)
   expect(source_picker).to_have_attribute('value', 'en')
   select_option(source_picker, '')
-  page.get_by_role('button',name='Use Chinese as the source',exact=True).click()
+  page.get_by_role('button',name='Mandarin',exact=True).click()
   expect(source_picker).to_have_attribute('value', 'zh')
   expect(page.locator('[data-local-source-suggestion]')).to_have_count(0)
   expect(page.get_by_role('button',name='Translate',exact=True)).to_be_disabled()

@@ -65,6 +65,20 @@ class DateFidelityTests(unittest.TestCase):
         self.assertEqual(module.preserve_explicit_years('2028年2月29日14:30', text, 'zh'), (text, []))
         self.assertEqual(module.preserve_explicit_years('2027年2月29日', 'February 29', 'zh'), ('February 29', []))
 
+    def test_next_week_qualifier_restored_to_its_weekday(self):
+        source = '把周五的预约改到下周一，周二也可以。'
+        self.assertEqual(
+            module.preserve_next_weekdays(source, 'Move Friday to Monday. Tuesday works too.'),
+            'Move Friday to Monday next week. Tuesday works too.',
+        )
+        text = 'Change Friday to next Monday.'
+        self.assertEqual(module.preserve_next_weekdays(source, text), text)
+
+    def test_next_week_qualifier_never_attached_to_wrong_or_ambiguous_weekday(self):
+        for text in ['Move it to Tuesday.', 'Move it to last Monday.', 'Monday or Monday.', 'Next Monday of last week.']:
+            with self.subTest(translation=text), self.assertRaises(module.DateFidelityError):
+                module.preserve_next_weekdays('改到下周一。', text)
+
 
 if __name__ == '__main__':
     unittest.main()

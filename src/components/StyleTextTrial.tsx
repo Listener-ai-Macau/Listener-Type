@@ -525,10 +525,12 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
       <p id={`${workspaceId}-description`} className="ol-style-trial-hint" data-style-trial-service-notice>{t(textProcessingNotice(isTauri, offline, readiness, !!prepareShorter))}</p>
       <details className="ol-style-trial-details" data-workspace-use-help>
         <summary>{t('style.trial.detailsSummary')}</summary>
-        <p className="ol-style-trial-hint">{t('style.trial.shortNotice')}</p>
-        <p className="ol-style-trial-hint">{t('style.trial.description')}</p>
-        <p className="ol-style-trial-hint">{t('style.trial.serviceNotice')}</p>
-        {prepareShorter && <p className="ol-style-trial-hint">{t('conciseDraft.runHint')}</p>}
+        {!translationTarget && <>
+          <p className="ol-style-trial-hint">{t('style.trial.shortNotice')}</p>
+          <p className="ol-style-trial-hint">{t('style.trial.description')}</p>
+          <p className="ol-style-trial-hint">{t('style.trial.serviceNotice')}</p>
+          {prepareShorter && <p className="ol-style-trial-hint">{t('conciseDraft.runHint')}</p>}
+        </>}
         <p className="ol-style-trial-hint">{t('style.trial.editHint')}</p>
         <p className="ol-style-trial-hint">{t('textDraft.retention')}</p>
       </details>
@@ -591,6 +593,8 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
             <p>{t('textWorkspace.hanSourceHint')}</p>
             <Btn size="sm" variant="ghost" disabled={pending || copying || delivering || draftSaving || translationPreparing}
               onClick={() => setTranslationSource('zh')}>{t('textWorkspace.confirmChinese')}</Btn>
+            <Btn size="sm" variant="ghost" disabled={pending || copying || delivering || draftSaving || translationPreparing}
+              onClick={() => setTranslationSource('yue')}>{translationLanguageLabel('yue', i18n.resolvedLanguage ?? i18n.language)}</Btn>
           </div>} />}
         {offline && <details className="ol-style-trial-details" data-protected-translation-terms>
           <summary>{t('offlineTranslation.protectedTerms')}</summary>
@@ -610,7 +614,11 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
       </div>
       </details>}
       {translationTarget && <p className="ol-style-trial-hint" data-translation-trial-scope>{t('offlineTranslation.trialOnly')}</p>}
-      {!translationTarget && <p className="ol-style-trial-hint ol-style-trial-purpose" data-style-trial-purpose>{presentation.description}</p>}
+      {!translationTarget && <p className="ol-style-trial-hint ol-style-trial-purpose" data-style-trial-purpose>
+        {readiness?.available && !readiness.requiresTextService
+          ? t('textWorkspace.localOriginalPurpose')
+          : presentation.description}
+      </p>}
       {(!readiness || !readiness.available || (readiness.requiresTextService && !readiness.textServiceConfigured) || readinessError) && <div className="ol-style-trial-availability">
       {readiness?.available === false && <p role="status" className="ol-style-trial-hint">{t('style.trial.nativeRequired')}</p>}
       {readiness?.available && readiness.requiresTextService && !readiness.textServiceConfigured && <p role="status" className="ol-style-trial-hint">{t('style.trial.needsService')}</p>}
@@ -640,7 +648,7 @@ export function StyleTextTrial({ pack, packs, onSelectPack, extraStyleChoice, ta
       <div className="ol-style-trial-input-save" data-workspace-input-save>
         <SaveTextDraft kind="input" name={withDraftOriginName(inputOriginName ?? '', t('textWorkspace.inputDraft'))}
           original={originalForSave} text={draft}
-          disabled={pending || copying || delivering || draftSaving || translationPreparing || !!styleChangePending}
+          disabled={pending || copying || delivering || draftSaving || !!styleChangePending}
           onBusy={setDraftSaving} onOpenSaved={(id, onUnavailable) => {
             if (onOpenSavedDraft) onOpenSavedDraft(id, onUnavailable);
             else setLocalLibrary({ id, onUnavailable });

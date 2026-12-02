@@ -59,8 +59,8 @@ window.__workspaceFixture=(cmd,args,mock)=>{
         for width, height in [(900, 700), (360, 640)]:
             page.set_viewport_size({'width': width, 'height': height})
             source_choice.scroll_into_view_if_needed()
-            expect(suggestion.get_by_role('button', name='Use Chinese as the source', exact=True)).to_be_in_viewport(ratio=1)
-        suggestion.get_by_role('button', name='Use Chinese as the source', exact=True).click()
+            expect(suggestion.get_by_role('button', name='Mandarin', exact=True)).to_be_in_viewport(ratio=1)
+        suggestion.get_by_role('button', name='Mandarin', exact=True).click()
         expect(source_choice).to_have_attribute('value', 'zh')
         expect(entry).to_have_value('请在周五前核对截图。')
         assert not page.evaluate("window.__workspaceCalls.some(x=>['prepare_local_translation','try_local_translation_text','try_translation_text'].includes(x.cmd))")

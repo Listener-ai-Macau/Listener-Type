@@ -44,7 +44,7 @@ with sync_playwright() as playwright:
 
         page.route(re.compile(r'/src/lib/ipc\.ts(?:\?.*)?$'), fixture)
         page.goto(args.url, wait_until='domcontentloaded')
-        page.get_by_role('button', name='Offline translation on this PC', exact=True).click()
+        page.get_by_role('button', name='Translate offline', exact=True).click()
         dialog = page.locator('dialog.ol-style-trial[open]')
         target = dialog.get_by_role('combobox', name='Translate output to', exact=True)
         source = dialog.get_by_role('combobox', name='Original language', exact=True)

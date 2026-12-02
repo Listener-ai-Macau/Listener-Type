@@ -394,7 +394,7 @@ export const en: typeof zhCN = {
     pressPrefix: 'Press',
     pressSuffix: 'to start',
     asrKind: 'Speech recognition',
-    llmKind: 'Text processing',
+    llmKind: 'Cloud text processing',
     asrName: 'Volcengine',
     asrSubname: 'bigmodel',
     llmName: 'OpenAI-compatible',

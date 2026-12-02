@@ -130,3 +130,38 @@ def require_relative_days(original, translation, source, target):
 
     if day_names(original, source) != day_names(translation, target):
         raise ValueError('local_translation_date_fidelity')
+
+
+_ZH_NEXT_WEEKDAY = re.compile(r'(?<!下)下(?:個|个)?(?:周|週|星期|禮拜|礼拜)([一二三四五六日天])')
+_ZH_WEEKDAY_NAMES = dict(zip('一二三四五六日天',
+                            ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'sunday')))
+_EN_WEEKDAY = re.compile(
+    r'\b(?:(?P<scope>next|last|this|previous|following|coming)\s+)?'
+    r'(?P<day>Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b'
+    r'(?P<suffix>\s+(?:of\s+)?(?:next|last|this)\s+week)?', re.I,
+)
+
+
+def preserve_next_weekdays(source, translated):
+    """Restore an explicit next-week qualifier only on an unambiguous weekday."""
+    edits = []
+    required = Counter(_ZH_WEEKDAY_NAMES[match[1]] for match in _ZH_NEXT_WEEKDAY.finditer(source))
+    for name, count in required.items():
+        anchors = [match for match in _EN_WEEKDAY.finditer(translated) if match['day'].lower() == name]
+        scopes = [(match['scope'] or '').lower() for match in anchors]
+        suffixes = [(match['suffix'] or '').lower() for match in anchors]
+        if any((scope == 'next') != ('next' in suffix)
+               for scope, suffix in zip(scopes, suffixes) if scope and suffix):
+            raise DateFidelityError('local_translation_date_fidelity')
+        if sum(scope == 'next' or 'next' in suffix for scope, suffix in zip(scopes, suffixes)) >= count:
+            continue
+        if len(anchors) != count or any(
+            scope not in {'', 'next'} or suffix and 'next' not in suffix
+            for scope, suffix in zip(scopes, suffixes)
+        ):
+            raise DateFidelityError('local_translation_date_fidelity')
+        edits.extend(match.end('day') for match, scope, suffix in zip(anchors, scopes, suffixes)
+                     if not scope and not suffix)
+    for position in sorted(edits, reverse=True):
+        translated = translated[:position] + ' next week' + translated[position:]
+    return translated

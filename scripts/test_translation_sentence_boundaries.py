@@ -70,6 +70,18 @@ class TranslationSentenceBoundaries(unittest.TestCase):
     def test_terminal_abbreviation_is_not_empty_translation(self):
         self.assert_units('Call at 3 p.m.', ['Call at 3 p.m.'])
 
+    def test_repeated_chinese_clause_gaps_preserve_all_source_units(self):
+        text = '明天下午三点开项目会 请大家提前看一下方案 有问题先记下来 我们争取半小时讨论完'
+        units = worker.chinese_clause_units(text)
+        self.assertEqual(''.join(units), text)
+        self.assertEqual(len(units), 4)
+        self.assertEqual(units[-1], '我们争取半小时讨论完')
+
+    def test_ordinary_typographic_spaces_do_not_split_a_clause(self):
+        for text in ['安排下周会议 并确认参会名单', '请在 15:30 联系 API 团队 并回信给我', '在次頁核對日期 後轉寄']:
+            with self.subTest(text=text):
+                self.assertEqual(worker.chinese_clause_units(text), [text])
+
 
 if __name__ == '__main__':
     unittest.main()
