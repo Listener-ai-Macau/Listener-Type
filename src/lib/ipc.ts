@@ -1832,8 +1832,8 @@ export function previewStylePackRuntime(stylePack: StylePack): Promise<StylePack
 }
 
 export interface AudioFileTranscript { text: string; audioDurationMs: number; elapsedMs: number }
-export function transcribeAudioFileTrial(requestId: string, wavBytes: number[]): Promise<AudioFileTranscript> {
-  return invokeOrMock('transcribe_audio_file_trial', { requestId, wavBytes }, () => { throw new Error('audio_file_native'); });
+export function transcribeAudioFileTrial(requestId: string, wavBytes: number[], expectedProvider: string): Promise<AudioFileTranscript> {
+  return invokeOrMock('transcribe_audio_file_trial', { requestId, wavBytes, expectedProvider }, () => { throw new Error('audio_file_native'); });
 }
 export function cancelAudioFileTrial(requestId: string): Promise<void> {
   return invokeOrMock('cancel_audio_file_trial', { requestId }, () => undefined);

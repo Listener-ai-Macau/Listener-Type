@@ -49,10 +49,10 @@ impl AudioFileRequests {
     }
 }
 
-struct AudioFileLease { id: String, asr: Arc<VolcengineStreamingASR> }
+struct AudioFileLease { id: String, cloud_asr: Option<Arc<VolcengineStreamingASR>> }
 impl Drop for AudioFileLease {
     fn drop(&mut self) {
-        self.asr.cancel();
+        if let Some(asr) = &self.cloud_asr { asr.cancel(); }
         audio_file_requests().lock().finish(&self.id);
     }
 }
@@ -71,17 +71,50 @@ pub fn cancel_audio_file_trial(request_id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn transcribe_audio_file_trial(
     coord: CoordinatorState<'_>, request_id: String, wav_bytes: Vec<u8>,
+    expected_provider: Option<String>,
 ) -> Result<AudioFileTranscript, String> {
     if uuid::Uuid::parse_str(&request_id).is_err() { return Err("audio_file_invalid_request".into()); }
     // Validate the bounded user-selected payload before opening any service.
     let pcm = audio_file_pcm(&wav_bytes)?;
     let prefs = coord.prefs().get();
-    if prefs.active_asr_provider != "volcengine"
-        || prefs.cloud_model_route == crate::asr::cloud_gateway::CloudModelRoute::Managed {
-        return Err("audio_file_provider".into());
+    // Pin the displayed provider for every fragment. A settings change
+    // between fragments cannot turn an offline job into a cloud upload.
+    if expected_provider.as_deref().is_some_and(|expected| expected != prefs.active_asr_provider) {
+        return Err("audio_file_provider_changed".into());
     }
     if coord.dictation_phase_for_cli() != crate::coordinator_state::SessionPhase::Idle {
         return Err("audio_file_recording".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(model) = crate::asr::local::companion_models::CompanionModel::from_provider(&prefs.active_asr_provider) {
+        let cancelled = audio_file_requests().lock().begin(&request_id)?;
+        let _lease = AudioFileLease { id: request_id, cloud_asr: None };
+        let coordinator = Arc::clone(coord.inner());
+        let started = Instant::now();
+        let duration = pcm.len() as u64 / 32;
+        let check_current = move || {
+            if *cancelled.borrow() {
+                return Err("audio_file_cancelled".to_owned());
+            }
+            if coordinator.dictation_phase_for_cli() != crate::coordinator_state::SessionPhase::Idle {
+                return Err("audio_file_recording".to_owned());
+            }
+            if started.elapsed() >= Duration::from_secs(45) {
+                return Err("audio_file_timeout".to_owned());
+            }
+            Ok(())
+        };
+        let text = crate::asr::local::companion_models::transcribe_file(model, pcm, check_current).await?;
+        if text.trim().is_empty() { return Err("audio_file_empty".into()); }
+        return Ok(AudioFileTranscript {
+            text, audio_duration_ms: duration, elapsed_ms: started.elapsed().as_millis() as u64,
+        });
+    }
+
+    if prefs.active_asr_provider != "volcengine"
+        || prefs.cloud_model_route == crate::asr::cloud_gateway::CloudModelRoute::Managed {
+        return Err("audio_file_provider".into());
     }
     let credentials = crate::coordinator::read_volc_credentials();
     if !credentials.is_configured() { return Err("audio_file_setup".into()); }
@@ -91,7 +124,7 @@ pub async fn transcribe_audio_file_trial(
     // History, clipboard, device command or live coordinator session mutation.
     let asr = Arc::new(VolcengineStreamingASR::new_with_proxy_config(credentials, vec![], proxy));
     let mut cancelled = audio_file_requests().lock().begin(&request_id)?;
-    let _lease = AudioFileLease { id: request_id, asr: Arc::clone(&asr) };
+    let _lease = AudioFileLease { id: request_id, cloud_asr: Some(Arc::clone(&asr)) };
     let started = Instant::now();
     let duration = pcm.len() as u64 / 32;
     let recognize = async {

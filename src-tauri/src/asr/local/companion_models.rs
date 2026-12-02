@@ -506,6 +506,41 @@ mod windows {
             .map_err(|error| error.to_string())?
     }
 
+    /// File work yields the shared recognizer between decode windows so a
+    /// live session can take over. The caller keeps the request until the
+    /// worker exits, including cancellation during a native decode.
+    pub(crate) async fn transcribe_file(
+        kind: CompanionModel,
+        pcm: Vec<u8>,
+        check_current: impl Fn() -> Result<(), String> + Send + 'static,
+    ) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || {
+            check_current()?;
+            let (text, _, _) = decode_segments(kind, &pcm, |segment| {
+                check_current()?;
+                with_model(kind, |model| {
+                    check_current()?;
+                    model.decode_companion_dictation(segment)
+                })
+                .map_err(|error| {
+                    if error.starts_with("audio_file_") {
+                        error
+                    } else {
+                        log::warn!("[audio-file] local model failed: {error}");
+                        "audio_file_local_model".to_owned()
+                    }
+                })
+            })?;
+            check_current()?;
+            Ok(text)
+        })
+        .await
+        .map_err(|error| {
+            log::warn!("[audio-file] local worker failed: {error}");
+            "audio_file_local_model".to_owned()
+        })?
+    }
+
     #[cfg(test)]
     #[test]
     #[ignore = "requires local SenseVoice weights and neutral PCM"]
@@ -613,7 +648,7 @@ mod windows {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{prepare, preview, release, transcribe, transcribe_live, with_sensevoice_wake_recognizer};
+pub(crate) use windows::{prepare, preview, release, transcribe, transcribe_file, transcribe_live, with_sensevoice_wake_recognizer};
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {

@@ -37,6 +37,7 @@ export function AudioFileTrial({ onClose }: { onClose: () => void }) {
   const [emptyChunk, setEmptyChunk] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<CredentialsStatus | null>(null);
+  const resumeProvider = useRef<string | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [pending, setPending] = useState(false);
@@ -51,8 +52,13 @@ export function AudioFileTrial({ onClose }: { onClose: () => void }) {
   const [textWorkspaceOpen, setTextWorkspaceOpen] = useState(false);
   const [textWorkspaceDraft, setTextWorkspaceDraft] = useState('');
   const [speechSettingsOpen, setSpeechSettingsOpen] = useState(false);
-  const supported = status?.activeAsrProvider === 'volcengine';
-  const ready = supported && status.asrConfigured;
+  const provider = status?.activeAsrProvider;
+  const localModel = detectOS() !== 'win' ? null
+    : provider === 'companion-sensevoice' ? 'SenseVoice'
+    : provider === 'companion-paraformer-large' ? 'Paraformer Large' : null;
+  const supported = !!localModel || provider === 'volcengine';
+  const ready = supported && status?.asrConfigured === true;
+  const pickerDisabled = loading || pending || !!result || copying || saving || partial.length > 0;
   useLayoutEffect(() => {
     const scroll = scrollArea.current, pane = resultArea.current;
     if (result && scroll && pane) scroll.scrollTop += pane.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
@@ -82,6 +88,7 @@ export function AudioFileTrial({ onClose }: { onClose: () => void }) {
     if (selecting.current || running.current || requestId.current || copyBusy.current || saveBusy.current || result || completed.current.length) return;
     selecting.current = true; setLoading(true); setError(''); setEmptyChunk(null); setDiscardPartial(false);
     const version = ++generation.current;
+    resumeProvider.current = null;
     try {
       if (size !== undefined) validateSelectedFileLength(size);
       const raw = await read();
@@ -112,7 +119,12 @@ export function AudioFileTrial({ onClose }: { onClose: () => void }) {
     }
   };
   const transcribe = async () => {
-    if (!selection || !ready || running.current || requestId.current || copyBusy.current || saveBusy.current || selecting.current || result) return;
+    if (!selection || !provider || !ready || running.current || requestId.current || copyBusy.current || saveBusy.current || selecting.current || result) return;
+    if (completed.current.length && resumeProvider.current !== provider) {
+      setError(t('audioFile.providerChanged'));
+      return;
+    }
+    resumeProvider.current = provider;
     running.current = true; stopRequested.current = false;
     const version = ++generation.current;
     const source = selection.name;
@@ -120,14 +132,14 @@ export function AudioFileTrial({ onClose }: { onClose: () => void }) {
     try {
       if (!selection.chunks || !selection.range) {
         const id = crypto.randomUUID(); requestId.current = id;
-        const value = await transcribeAudioFileTrial(id, Array.from(selection.bytes));
+        const value = await transcribeAudioFileTrial(id, Array.from(selection.bytes), provider);
         if (version === generation.current) { setResult({ ...value, source }); setText(value.text); setCopied(false); setSavedText(null); }
       } else {
         for (let index = completed.current.length; index < selection.chunks.length; index++) {
           if (stopRequested.current || version !== generation.current) throw new Error('audio_file_cancelled');
           const chunk = selection.chunks[index], wav = chunkWav(selection.bytes, selection.range, chunk);
           const id = crypto.randomUUID(); requestId.current = id;
-          const value = await transcribeAudioFileTrial(id, Array.from(wav));
+          const value = await transcribeAudioFileTrial(id, Array.from(wav), provider);
           if (version !== generation.current) return;
           completed.current = [...completed.current, { label: audioChunkLabel(chunk), text: value.text, elapsedMs: value.elapsedMs }];
           setPartial(completed.current); setPartialCopied(false);
@@ -144,7 +156,14 @@ export function AudioFileTrial({ onClose }: { onClose: () => void }) {
         const code = String(cause);
         const key = ['format', 'too_long', 'cancelled', 'busy', 'provider', 'recording', 'setup', 'proxy', 'empty', 'timeout', 'native'].find(part => code === `audio_file_${part}` || code === `Error: audio_file_${part}`);
         if (key === 'empty' && selection.chunks && !stopRequested.current) setEmptyChunk(completed.current.length);
-        setError(t(key === 'too_long' ? 'audioFile.tooLong' : key ? `audioFile.${key}` : 'audioFile.failed'));
+        if (code.endsWith('audio_file_provider_changed')) {
+          setError(t('audioFile.providerChanged'));
+          setRetry(x => x + 1);
+        } else if (code.endsWith('audio_file_local_model')) {
+          setError(t('audioFile.localModelUnavailable'));
+        } else {
+          setError(t(key === 'too_long' ? 'audioFile.tooLong' : key ? 'audioFile.' + key : localModel ? 'audioFile.localFailed' : 'audioFile.failed'));
+        }
       }
     } finally {
       requestId.current = null; running.current = false;
@@ -178,31 +197,26 @@ export function AudioFileTrial({ onClose }: { onClose: () => void }) {
       <Btn variant="ghost" disabled={copying || saving || loading} onClick={close}>{t('audioFile.close')}</Btn>
     </div>
     <div ref={scrollArea} className="ol-style-trial-scroll" data-audio-file-scroll>
-    <p className="ol-style-trial-hint">{t('audioFile.intro')}</p>
-    <p role="note" className="ol-style-trial-hint">{t('audioFile.cost')}</p>
+    {provider === 'volcengine' && <p role="note" className="ol-style-trial-hint">{t('audioFile.cost')}</p>}
     <div role="status" className="ol-style-trial-hint">
-      {statusFailed ? t('audioFile.statusFailed') : !status ? t('audioFile.checking') : !supported ? t('audioFile.provider') : !ready ? t('audioFile.setup') : t('audioFile.ready')}
+      {statusFailed ? t('audioFile.statusFailed') : !status ? t('audioFile.checking') : !supported ? t('audioFile.supportedProviders') : !ready ? t('audioFile.setup') : localModel ? t('audioFile.localReady', { model: localModel }) : t('audioFile.ready')}
       {(statusFailed || (status && !ready)) && <Btn size="sm" variant="ghost" onClick={() => setRetry(x => x + 1)}>{t('audioFile.retry')}</Btn>}
       {status && !ready && <Btn size="sm" variant="ghost" onClick={() => setSpeechSettingsOpen(true)}>{t('audioFile.settings')}</Btn>}
     </div>
     <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '16px 0' }}>
-      <label>{t('audioFile.choose')} <input aria-label={t('audioFile.choose')} type="file" accept=".wav,audio/wav" disabled={loading || pending || !!result || copying || partial.length > 0} onChange={event => {
-        const file = event.target.files?.[0];
-        if (file) void select(file.name, () => file.arrayBuffer(), file.size);
-        event.target.value = '';
-      }} /></label>
-      <label>{t('audioFile.chooseCompressed')} <input aria-label={t('audioFile.chooseCompressed')} type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4" disabled={loading || pending || !!result || copying || partial.length > 0} onChange={event => {
-        const file = event.target.files?.[0];
-        if (file) void select(file.name, () => file.arrayBuffer(), file.size, false, true);
-        event.target.value = '';
-      }} /></label>
+      <label>{t('audioFile.chooseRecording')} <input aria-label={t('audioFile.chooseRecording')} type="file"
+        accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4" disabled={pickerDisabled} onChange={event => {
+          const file = event.target.files?.[0];
+          if (file) void select(file.name, () => file.arrayBuffer(), file.size, false, /\.(mp3|m4a)$/i.test(file.name));
+          event.target.value = '';
+        }} /></label>
       <Btn size="sm" variant="ghost" disabled={loading || pending || !!result || copying || partial.length > 0} onClick={() => void select(t('audioFile.sampleName'), async () => {
         const response = await fetch(sampleUrl); if (!response.ok) throw Error('sample'); return response.arrayBuffer();
       }, undefined, true)}>{t('audioFile.sample')}</Btn>
     </div>
-    <p className="ol-style-trial-hint">{t('audioFile.compressedHint')}</p>
+    <p className="ol-style-trial-hint">{t(localModel ? 'audioFile.localFormatHint' : 'audioFile.compressedHint')}</p>
     <p className="ol-style-trial-hint">{loading ? t('audioFile.loading') : selection?.name ?? t('audioFile.noFile')}</p>
-    {selection?.chunks && <p role="note" className="ol-style-trial-hint" data-long-audio-plan>{t('audioFile.longPlan', { count: selection.chunks.length })}</p>}
+    {selection?.chunks && <p role="note" className="ol-style-trial-hint" data-long-audio-plan>{t(localModel ? 'audioFile.localLongPlan' : 'audioFile.longPlan', { count: selection.chunks.length })}</p>}
     {selection?.sample && <details className="ol-style-trial-details"><summary>{t('audioFile.sampleWords')}</summary><p>Hi Sam, let's meet on Thursday at three. I'll send the notes before lunch. Please keep the budget at fifty dollars, and tell me if the time needs to change.</p><audio controls preload="none" src={sampleUrl} aria-label={t('audioFile.sampleName')} /></details>}
     {partial.length > 0 && !result && <section aria-label={t('audioFile.partialTitle')} data-audio-file-partial>
       <h3>{t('audioFile.partialTitle')}</h3>
@@ -231,7 +245,7 @@ export function AudioFileTrial({ onClose }: { onClose: () => void }) {
     </div>}
     {result && <section ref={resultArea} aria-label={t('audioFile.result')} style={{ marginTop: 16 }}>
       <h3 style={{ fontSize: 15 }}>{t('audioFile.result')}</h3>
-      <p className="ol-style-trial-hint">{t(selection?.chunks ? 'audioFile.longReceipt' : 'audioFile.receipt', { source: result.source, duration: (result.audioDurationMs / 1000).toFixed(1), time: (result.elapsedMs / 1000).toFixed(1) })}</p>
+      <p className="ol-style-trial-hint">{t(localModel ? 'audioFile.localReceipt' : selection?.chunks ? 'audioFile.longReceipt' : 'audioFile.receipt', { source: result.source, duration: (result.audioDurationMs / 1000).toFixed(1), time: (result.elapsedMs / 1000).toFixed(1) })}</p>
       {!!result.unrecognizedSegments && <p role="alert" className="ol-style-trial-hint">{t('audioFile.unrecognizedCount', { count: result.unrecognizedSegments })}</p>}
       <textarea aria-label={t('audioFile.result')} className="ol-style-trial-result-body ol-style-trial-result-editor" value={text} disabled={copying || saving} onChange={event => { setText(event.target.value); setCopied(false); setCloseConfirm(false); }} />
       {(Array.from(text).length > 100_000 || Array.from(result.text).length > 100_000) && <p className="ol-style-trial-hint">{t('audioFile.tooLongToSave')}</p>}

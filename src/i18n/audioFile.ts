@@ -22,7 +22,7 @@ const en = {
 };
 type Copy = typeof en;
 const zhCN: Copy = {
-  entryHint: '导入已有 WAV 音频文件，转成可编辑文字。核对录音后，再提交给已配置的语音服务。',
+  entryHint: '将 WAV、MP3 或 M4A 录音转成可编辑文字。',
   emptyFile: '这个文件是空的，请重新选择包含音频的 WAV；文件尚未发送。',
   setupReturn:"已选录音会保留。设置修改时自动保存，关闭设置即可返回，不会自动上传录音。",setupSaveFailed:"部分设置未能保存。已选录音仍在，可以继续编辑，也可以直接返回；这不代表设置已保存。",setupCloseAnyway:"返回我的录音",
   openTextWorkspace:"在文字工作区打开",textWorkspaceHint:"将当前转写稿的副本带入文字工作区，供选择样式和编辑；这里的转写稿会保留。打开不请求文字服务，之后明确提交时可能产生原有服务费用。",textWorkspaceLimit:"文字工作区最多接受4,000个字符。请缩短当前编辑稿后再打开；没有截断或发送任何内容。",
@@ -30,7 +30,7 @@ const zhCN: Copy = {
   title:'转写已有录音',close:'关闭',intro:'将短录音转成可编辑文字。选择16 kHz、16位单声道WAV，最长60秒，也可使用内置英文合成人声样例。这是文件转写，不是实时麦克风或蓝牙测试。',cost:'使用当前自行配置的火山语音服务，按该服务正常计费；此入口暂不支持其它提供商或托管账号。点击“转写”前不上传，不下载本地模型。',checking:'正在读取识别配置…',statusFailed:'无法读取识别配置；尚未提交录音。',provider:'文件转写目前仅支持自行配置的火山语音识别，没有更换你现有的提供商。',setup:'请先配置自己的火山语音凭据，再提交录音。',ready:'已配置火山语音识别，请确认录音后再提交。',retry:'重新检查',settings:'语音服务设置',choose:'选择WAV文件',sample:'使用内置样例',sampleName:'内置英文合成人声样例 · 11.5秒',loading:'正在本机读取所选录音…',noFile:'尚未选择录音。',submit:'转写',processing:'正在转写…',stop:'停止本次请求',result:'转写文字',receipt:'{{source}} · 录音{{duration}}秒 · 返回耗时{{time}}秒。文件处理耗时不代表实时录音延迟。',retention:'核对或修订转写后，可复制或明确保存成稿；只在本机保留原转写与修订稿，不保存音频、不请求服务，与录音历史独立。',copy:'复制转写',copying:'正在复制…',copied:'已复制',copyFailed:'复制失败，转写仍在，可以重试。',discard:'丢弃此结果并重新选择',confirmClose:'这份转写版本尚未复制或保存。继续保留，还是不保留此版本直接关闭？',keep:'继续保留转写',closeWithoutCopy:'不保留并关闭',tooLong:'请选择最长60秒的录音（WAV不超过1.99 MB），文件尚未发送。',format:'请使用未压缩的16 kHz、16位单声道WAV，文件尚未发送。',loadFailed:'无法读取这条录音，请重新选择。',cancelled:'已停止请求，没有复制或插入结果。',busy:'上一条文件请求尚在结束，请稍后重试。',recording:'请先正常结束正在进行的实时录音，没有中断它。',proxy:'请检查语音服务的代理配置，本次文件请求尚未启动。',empty:'没有识别到语音，可换一条录音或重试。',timeout:'识别请求超时，所选文件仍可重试。',native:'文件识别需要安装版Type，浏览器预览不会转写录音。',failed:'语音服务未能完成本次请求。请检查连接和账号状态后重试，所选文件仍在。',
 };
 const zhTW: Copy = {
-  entryHint: '匯入已有 WAV 音訊檔案，轉成可編輯文字。核對錄音後，再提交給已設定的語音服務。',
+  entryHint: '將 WAV、MP3 或 M4A 錄音轉成可編輯文字。核對錄音後，再提交給已設定的語音服務。',
   emptyFile: '這個檔案是空的，請重新選擇含有音訊的 WAV；檔案尚未傳送。',
   setupReturn:"已選錄音會保留。設定修改時自動儲存，關閉設定即可返回，不會自動上傳錄音。",setupSaveFailed:"部分設定未能儲存。已選錄音仍在，可以繼續編輯，也可以直接返回；這不代表設定已儲存。",setupCloseAnyway:"返回我的錄音",
   openTextWorkspace:"在文字工作區開啟",textWorkspaceHint:"將目前轉寫稿的副本帶入文字工作區，供選擇樣式和編輯；這裡的轉寫稿會保留。開啟不請求文字服務，之後明確提交時可能產生原有服務費用。",textWorkspaceLimit:"文字工作區最多接受4,000個字元。請縮短目前編輯稿後再開啟；沒有截斷或傳送任何內容。",
@@ -60,10 +60,68 @@ const longAudioMessages = {
   ja: { intro: '録音ファイルを編集できる文字にします。WAV は 16 kHz・16 ビット・モノラル、MP3 / M4A は端末のデコーダーを使います。リアルタイムのマイクや Bluetooth のテストではありません。', compressedHint: 'MP3 / M4A は端末のデコーダーで変換します。長い録音は多くのメモリを使う場合があります。文字起こしを押すまでアップロードしません。', longPlan: '{{count}} 区間分の音声サービスへの独立したリクエストと通常料金が発生します。再試行には追加料金がかかる場合があります。隣接区間は 1 秒重複するため、境界の重複語を確認してください。途中で失敗しても完了区間は残ります。', partialTitle: '完了した区間 — 録音全体は未完了', partialProgress: '{{done}} / {{total}} 区間を処理済み（未認識とした区間を含む）。続行時は残りのみを処理し、完了済み区間を再送しません。', containerLimit: 'この録音は WAV 容器の変換範囲を超えています。送信も切り取りもしていません。', tooLong: '音声サービスが長すぎる区間を拒否しました。録音と完了区間は残っています。', longReceipt: '{{source}} · 音声 {{duration}} 秒 · 返却済み区間のサービス処理時間合計 {{time}} 秒（一時停止・再試行を除く）。', unrecognizedCount: '{{count}} 区間が未認識として記録されています。時刻を見て原音を確認してください。', resume: '残りの区間を続行', copyPartial: '完了区間をコピー', partialCopied: '完了区間をコピーしました', discardPartial: '別の録音を選択…', discardPartialConfirm: 'この画面の完了区間を破棄して別の録音を選びますか？', discardPartialConfirmButton: '破棄して選び直す', partialClose: '閉じると今回の処理が終了し、未送信の音声と進行状況が破棄されます。コピーまたは保存済みの文字は残ります。', tooLongToSave: '文字が下書きの 100,000 文字制限を超えています。全文をコピーできます。切り取っていません。', emptySegmentHint: '{{range}} は音声を認識できませんでした。再試行するか、未認識として記録して後で原音を確認してください。', emptySegmentMarker: '[音声を認識できませんでした。原音を確認してください]', skipEmptySegment: 'この区間を未認識とする' },
   ko: { intro: '녹음 파일을 수정할 수 있는 글로 바꿉니다. WAV는 16 kHz, 16비트 모노여야 하며 MP3 / M4A는 시스템 디코더를 사용합니다. 실시간 마이크나 Bluetooth 테스트가 아닙니다.', compressedHint: 'MP3 / M4A는 시스템 디코더로 기기에서 변환합니다. 긴 녹음은 메모리를 많이 사용할 수 있습니다. 변환을 누르기 전에는 업로드하지 않습니다.', longPlan: '{{count}}개 구간의 별도 음성 서비스 요청과 일반 요금이 발생하며 재시도 시 추가 요금이 들 수 있습니다. 인접 구간이 1초 겹치므로 경계의 중복 단어를 확인하세요. 이후 요청이 실패해도 완료 구간은 유지됩니다.', partialTitle: '완료된 구간 — 전체 녹음은 미완료', partialProgress: '{{done}} / {{total}}개 구간 처리됨(미인식 표시 포함). 계속하면 나머지만 처리하며 완료된 구간을 다시 보내지 않습니다.', containerLimit: '이 녹음은 WAV 컨테이너 변환 범위를 초과합니다. 전송하거나 잘라내지 않았습니다.', tooLong: '음성 서비스가 너무 긴 구간을 거부했습니다. 선택한 녹음과 완료된 구간은 유지됩니다.', longReceipt: '{{source}} · 오디오 {{duration}}초 · 반환된 구간의 서비스 처리 시간 합계 {{time}}초(일시 중지 및 재시도 제외).', unrecognizedCount: '{{count}}개 구간이 미인식으로 표시되었습니다. 시간에 맞춰 원본을 확인하세요.', resume: '나머지 구간 계속', copyPartial: '완료된 구간 복사', partialCopied: '완료 구간 복사됨', discardPartial: '다른 녹음 선택…', discardPartialConfirm: '이 창의 완료 구간을 버리고 다른 녹음을 선택할까요?', discardPartialConfirmButton: '버리고 다시 선택', partialClose: '닫으면 이번 변환이 끝나고 보내지 않은 오디오와 현재 진행 상태가 사라집니다. 이미 복사하거나 저장한 글은 유지됩니다.', tooLongToSave: '텍스트가 초안의 100,000자 제한을 초과합니다. 전체를 복사할 수 있으며 잘라내지 않았습니다.', emptySegmentHint: '{{range}}에서 음성을 인식하지 못했습니다. 다시 시도하거나 미인식으로 표시하고 나중에 원본을 확인하세요.', emptySegmentMarker: '[음성을 인식하지 못함. 원본 오디오를 확인하세요]', skipEmptySegment: '이 구간을 미인식으로 표시' },
 };
+const localFileMessages = {
+  "en": {
+    "chooseRecording": "Choose a recording",
+    "localReady": "{{model}} · Transcribed on this computer",
+    "localFormatHint": "WAV uses 16 kHz, 16-bit mono. MP3 and M4A use the available local codecs.",
+    "localLongPlan": "{{count}} segments will be processed on this computer. The time ranges overlap by one second. Completed segments remain available if a later one stops.",
+    "localReceipt": "{{source}} · {{duration}} s audio · {{time}} s of local processing",
+    "supportedProviders": "Choose a local Windows model or a directly configured Volcengine service.",
+    "providerChanged": "The speech provider changed. Use the original provider to continue a partial transcript.",
+    "localModelUnavailable": "The local model could not be opened. Check the installed speech model in Settings.",
+    "localFailed": "Local transcription failed. The selected recording is still available."
+  },
+  "zhCN": {
+    "chooseRecording": "选择录音文件",
+    "localReady": "{{model}} · 在本机转写",
+    "localFormatHint": "WAV 需为 16 kHz、16 位单声道。MP3 和 M4A 通过本机解码。",
+    "localLongPlan": "将在本机分 {{count}} 段转写，相邻片段重叠 1 秒。途中停止时保留已完成的片段。",
+    "localReceipt": "{{source}} · 录音 {{duration}} 秒 · 本机处理 {{time}} 秒",
+    "supportedProviders": "请选择 Windows 本地模型或直接配置的火山语音服务。",
+    "providerChanged": "识别服务已更改。切回原服务，即可继续转写已处理一部分的录音。",
+    "localModelUnavailable": "本地模型无法加载。请在设置中检查本地语音模型。",
+    "localFailed": "本机转写未完成，所选录音仍在。"
+  },
+  "zhTW": {
+    "chooseRecording": "選擇錄音檔案",
+    "localReady": "{{model}} · 在本機轉寫",
+    "localFormatHint": "WAV 須為 16 kHz、16 位元單聲道。MP3 和 M4A 透過本機解碼。",
+    "localLongPlan": "將在本機分 {{count}} 段轉寫，相鄰片段重疊 1 秒。中途停止時保留已完成的片段。",
+    "localReceipt": "{{source}} · 錄音 {{duration}} 秒 · 本機處理 {{time}} 秒",
+    "supportedProviders": "請選擇 Windows 本機模型或直接設定的火山語音服務。",
+    "providerChanged": "辨識服務已變更。切回原服務，即可繼續轉寫已處理一部分的錄音。",
+    "localModelUnavailable": "無法載入本機模型。請在設定中檢查本機語音模型。",
+    "localFailed": "本機轉寫未完成，所選錄音仍在。"
+  },
+  "ja": {
+    "chooseRecording": "録音ファイルを選ぶ",
+    "localReady": "{{model}} · この端末で文字起こし",
+    "localFormatHint": "WAV は 16 kHz・16 ビット・モノラル。MP3 / M4A は端末のデコーダーを使います。",
+    "localLongPlan": "端末で {{count}} 区間に分けて文字にします。区間は 1 秒ずつ重なります。中断しても処理済みの区間は残ります。",
+    "localReceipt": "{{source}} · 音声 {{duration}} 秒 · 端末での処理 {{time}} 秒",
+    "supportedProviders": "Windows のローカルモデルまたは直接設定した Volcengine を選んでください。",
+    "providerChanged": "音声認識サービスが変更されました。元のサービスに戻すと途中から続けられます。",
+    "localModelUnavailable": "ローカルモデルを読み込めません。設定でモデルを確認してください。",
+    "localFailed": "ローカル認識を完了できませんでした。録音ファイルの選択は保持されています。"
+  },
+  "ko": {
+    "chooseRecording": "녹음 파일 선택",
+    "localReady": "{{model}} · 이 기기에서 변환",
+    "localFormatHint": "WAV는 16 kHz, 16비트 모노를 사용합니다. MP3와 M4A는 기기에서 디코딩합니다.",
+    "localLongPlan": "이 기기에서 {{count}}개 구간으로 처리합니다. 구간은 1초씩 겹칩니다. 중단되어도 완료된 구간은 남습니다.",
+    "localReceipt": "{{source}} · 오디오 {{duration}}초 · 기기 처리 {{time}}초",
+    "supportedProviders": "Windows 로컬 모델 또는 직접 설정한 Volcengine 서비스를 선택하세요.",
+    "providerChanged": "음성 인식 서비스가 변경되었습니다. 기존 서비스로 돌아가야 이어서 변환할 수 있습니다.",
+    "localModelUnavailable": "로컬 모델을 열지 못했습니다. 설정에서 음성 모델을 확인하세요.",
+    "localFailed": "로컬 변환을 완료하지 못했습니다. 선택한 파일은 남아 있습니다."
+  }
+};
+
 export const audioFileTranslations = {
-  en: { ...en, ...longAudioMessages.en, chooseCompressed: 'Choose MP3 or M4A', compressedTooLong: 'Choose a recording up to 60 seconds. No audio was sent or shortened.', compressedFormat: 'This MP3 or M4A could not be decoded on this computer. Try another file or a compatible WAV. Nothing was sent.' },
-  zhCN: { ...zhCN, ...longAudioMessages.zhCN, chooseCompressed: '选择 MP3 或 M4A', compressedTooLong: '请选择最长 60 秒的录音；没有发送或截断音频。', compressedFormat: '本机无法解码这个 MP3 或 M4A。请换一个文件或使用符合要求的 WAV；尚未发送。' },
-  zhTW: { ...zhTW, ...longAudioMessages.zhTW, chooseCompressed: '選擇 MP3 或 M4A', compressedTooLong: '請選擇最長 60 秒的錄音；沒有傳送或截斷音訊。', compressedFormat: '本機無法解碼此 MP3 或 M4A。請換個檔案或使用符合要求的 WAV；尚未傳送。' },
-  ja: { ...ja, ...longAudioMessages.ja, chooseCompressed: 'MP3 または M4A を選択', compressedTooLong: '60秒以内の録音を選択してください。音声は送信も切り取りもしていません。', compressedFormat: 'この端末で MP3 / M4A をデコードできません。別のファイルか対応する WAV を選んでください。送信していません。' },
-  ko: { ...ko, ...longAudioMessages.ko, chooseCompressed: 'MP3 또는 M4A 선택', compressedTooLong: '60초 이내 녹음을 선택하세요. 오디오는 전송하거나 잘라내지 않았습니다.', compressedFormat: '이 컴퓨터에서 MP3 / M4A를 디코딩할 수 없습니다. 다른 파일이나 지원되는 WAV를 선택하세요. 전송하지 않았습니다.' },
+  en: { ...en, ...longAudioMessages.en, ...localFileMessages.en, chooseCompressed: 'Choose MP3 or M4A', compressedTooLong: 'Choose a recording up to 60 seconds. No audio was sent or shortened.', compressedFormat: 'This MP3 or M4A could not be decoded on this computer. Try another file or a compatible WAV. Nothing was sent.' },
+  zhCN: { ...zhCN, ...longAudioMessages.zhCN, ...localFileMessages.zhCN, chooseCompressed: '选择 MP3 或 M4A', compressedTooLong: '请选择最长 60 秒的录音；没有发送或截断音频。', compressedFormat: '本机无法解码这个 MP3 或 M4A。请换一个文件或使用符合要求的 WAV；尚未发送。' },
+  zhTW: { ...zhTW, ...longAudioMessages.zhTW, ...localFileMessages.zhTW, chooseCompressed: '選擇 MP3 或 M4A', compressedTooLong: '請選擇最長 60 秒的錄音；沒有傳送或截斷音訊。', compressedFormat: '本機無法解碼此 MP3 或 M4A。請換個檔案或使用符合要求的 WAV；尚未傳送。' },
+  ja: { ...ja, ...longAudioMessages.ja, ...localFileMessages.ja, chooseCompressed: 'MP3 または M4A を選択', compressedTooLong: '60秒以内の録音を選択してください。音声は送信も切り取りもしていません。', compressedFormat: 'この端末で MP3 / M4A をデコードできません。別のファイルか対応する WAV を選んでください。送信していません。' },
+  ko: { ...ko, ...longAudioMessages.ko, ...localFileMessages.ko, chooseCompressed: 'MP3 또는 M4A 선택', compressedTooLong: '60초 이내 녹음을 선택하세요. 오디오는 전송하거나 잘라내지 않았습니다.', compressedFormat: '이 컴퓨터에서 MP3 / M4A를 디코딩할 수 없습니다. 다른 파일이나 지원되는 WAV를 선택하세요. 전송하지 않았습니다.' },
 };
