@@ -19,7 +19,7 @@ mod local_speech_vad {
     type LocalSpeechActivityState = crate::asr::volcengine::LocalSpeechActivityState;
     type SpeechSignalTimeline = crate::speech_signal_quality::SpeechSignalTimeline;
     use crate::asr::local::companion_provider::FinalSpeechCoverage;
-    use tokio::sync::oneshot;
+    use tokio::sync::{oneshot, watch};
 
     const SAMPLE_RATE: u64 = 16_000;
     const PHRASE_QUIET_MS: u64 = 720;
@@ -62,6 +62,7 @@ mod local_speech_vad {
         queued_pcm_bytes: Arc<AtomicUsize>,
         analysis_generation: Arc<AtomicU64>,
         confirmed_phrase_cut_ms: Arc<AtomicU64>,
+        updates: Arc<watch::Sender<()>>,
         recovering_overrun: bool,
         evidence_sink: Arc<ParkingMutex<LocalSpeechEvidence>>,
         quality_sink: Arc<ParkingMutex<SpeechSignalTimeline>>,
@@ -91,6 +92,7 @@ mod local_speech_vad {
             let queued_pcm_bytes = Arc::new(AtomicUsize::new(0));
             let analysis_generation = Arc::new(AtomicU64::new(1));
             let confirmed_phrase_cut_ms = Arc::new(AtomicU64::new(0));
+            let updates = Arc::new(watch::Sender::new(()));
             let invalidated = Arc::new(AtomicBool::new(false));
             let spawned = thread::Builder::new()
                 .name("listener-local-vad".to_string())
@@ -101,15 +103,16 @@ mod local_speech_vad {
                     let queued_pcm_bytes = Arc::clone(&queued_pcm_bytes);
                     let analysis_generation = Arc::clone(&analysis_generation);
                     let confirmed_phrase_cut_ms = Arc::clone(&confirmed_phrase_cut_ms);
+                    let updates = Arc::clone(&updates);
                     move || run_vad_worker(job_rx, evidence_sink, quality_sink, invalidated,
-                        queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, native_endpoint)
+                        queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, updates, native_endpoint)
                 });
             if let Err(err) = spawned {
                 log::warn!("[asr] local VAD worker could not start: {err}");
                 invalidated.store(true, Ordering::Release);
                 return Self {
                     job_tx: None,
-                    queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, recovering_overrun: false,
+                    queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, updates, recovering_overrun: false,
                     evidence_sink,
                     quality_sink,
                     invalidated,
@@ -119,7 +122,7 @@ mod local_speech_vad {
             }
             Self {
                 job_tx: Some(job_tx),
-                queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, recovering_overrun: false,
+                queued_pcm_bytes, analysis_generation, confirmed_phrase_cut_ms, updates, recovering_overrun: false,
                 evidence_sink,
                 quality_sink,
                 invalidated,
@@ -134,6 +137,7 @@ mod local_speech_vad {
                 queued_pcm_bytes: Arc::new(AtomicUsize::new(0)),
                 analysis_generation: Arc::new(AtomicU64::new(1)),
                 confirmed_phrase_cut_ms: Arc::new(AtomicU64::new(0)),
+                updates: Arc::new(watch::Sender::new(())),
                 recovering_overrun: false,
                 evidence_sink: Arc::new(ParkingMutex::new(LocalSpeechEvidence::default())),
                 quality_sink: Arc::new(ParkingMutex::new(SpeechSignalTimeline::default())),
@@ -145,6 +149,10 @@ mod local_speech_vad {
 
         pub(super) fn confirmed_phrase_cut_ms(&self) -> u64 {
             self.confirmed_phrase_cut_ms.load(Ordering::Acquire)
+        }
+
+        pub(super) fn subscribe_updates(&self) -> watch::Receiver<()> {
+            self.updates.subscribe()
         }
 
         fn mark_unknown(&mut self, reason: &str) {
@@ -276,6 +284,7 @@ mod local_speech_vad {
         queued_pcm_bytes: Arc<AtomicUsize>,
         analysis_generation: Arc<AtomicU64>,
         confirmed_phrase_cut_ms: Arc<AtomicU64>,
+        updates: Arc<watch::Sender<()>>,
         native_endpoint: bool,
     ) {
         let selected = if native_endpoint {
@@ -593,6 +602,10 @@ mod local_speech_vad {
                 Ordering::Release,
             );
             *latest = evidence;
+            drop(latest);
+            if updates.receiver_count() != 0 {
+                updates.send_replace(());
+            }
         }
     }
 
@@ -628,7 +641,8 @@ mod local_speech_vad {
                 evidence_sink: Arc::clone(&sink), quality_sink: Arc::clone(&quality),
                 invalidated: Arc::clone(&invalidated), queued_pcm_bytes: Arc::clone(&queued),
                 analysis_generation: Arc::clone(&generation),
-                confirmed_phrase_cut_ms: Arc::clone(&confirmed_cut), recovering_overrun: false,
+                confirmed_phrase_cut_ms: Arc::clone(&confirmed_cut),
+                updates: Arc::new(watch::Sender::new(())), recovering_overrun: false,
                 next_input_start_samples: None, permanently_unknown: false };
             let prefix_bytes = 61_000 * 32;
             for (i, chunk) in pcm[..prefix_bytes].chunks(3_200).enumerate() {
@@ -644,7 +658,8 @@ mod local_speech_vad {
                 let sink=Arc::clone(&sink);let quality=Arc::clone(&quality);
                 let queued=Arc::clone(&queued);let generation=Arc::clone(&generation);
                 let confirmed_cut=Arc::clone(&confirmed_cut);
-                move || run_vad_worker(rx,sink,quality,invalidated,queued,generation,confirmed_cut,false)
+                move || run_vad_worker(rx,sink,quality,invalidated,queued,generation,confirmed_cut,
+                    Arc::new(watch::Sender::new(())),false)
             });
             let deadline=Instant::now()+Duration::from_secs(5);
             while queued.load(Ordering::Acquire)!=0 {

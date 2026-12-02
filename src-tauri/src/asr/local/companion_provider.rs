@@ -19,17 +19,19 @@ pub(crate) struct LocalPhrasePrefix {
 }
 
 pub(crate) fn join_local_phrases(prefix: &str, phrase: &str) -> String {
-    if prefix.is_empty() || phrase.is_empty() {
-        return format!("{prefix}{phrase}");
+    let mut joined = String::with_capacity(prefix.len() + phrase.len() + 1);
+    joined.push_str(prefix);
+    append_local_phrase(&mut joined, phrase);
+    joined
+}
+
+pub(crate) fn append_local_phrase(joined: &mut String, phrase: &str) {
+    if joined.chars().next_back().zip(phrase.chars().next()).is_some_and(|(left, right)| {
+        left.is_ascii() && !left.is_whitespace() && right.is_ascii_alphanumeric()
+    }) {
+        joined.push(' ');
     }
-    let left = prefix.chars().next_back().expect("nonempty");
-    let right = phrase.chars().next().expect("nonempty");
-    let separator = if left.is_ascii() && right.is_ascii_alphanumeric() && !left.is_whitespace() {
-        " "
-    } else {
-        ""
-    };
-    format!("{prefix}{separator}{phrase}")
+    joined.push_str(phrase);
 }
 
 pub(crate) struct CompanionDictationAsr {

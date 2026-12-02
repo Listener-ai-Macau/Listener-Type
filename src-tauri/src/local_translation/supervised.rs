@@ -6,33 +6,51 @@ use std::sync::{mpsc, Arc};
 #[derive(Default)]
 pub(super) struct VoicePreview {
     previous: String,
-    pending: String,
-    submitted: String,
+    pending: VoicePreviewCandidate,
+    submitted: VoicePreviewCandidate,
     in_flight: bool,
     displayed: Option<(String, String)>,
     pub(super) updated: Arc<tokio::sync::Notify>,
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+struct VoicePreviewCandidate {
+    source: String,
+    sealed: bool,
+}
+
 impl VoicePreview {
     pub(super) fn observe(&mut self, source: &str) {
         if source.chars().count() > 4000 {
-            self.pending.clear();
+            self.pending = VoicePreviewCandidate::default();
             self.previous.clear();
             return;
         }
         let common_bytes = self.previous.chars().zip(source.chars())
             .take_while(|(old, new)| old == new).map(|(_, ch)| ch.len_utf8()).sum();
         let confirmed = &source[..common_bytes];
-        self.pending.clear();
-        if confirmed.contains(['。', '！', '？', '.', '!', '?']) {
-            self.pending.push_str(confirmed);
+        if !self.pending.sealed || !source.starts_with(&self.pending.source) {
+            self.pending = VoicePreviewCandidate::default();
+            if confirmed.contains(['。', '！', '？', '.', '!', '?']) {
+                self.pending.source.push_str(confirmed);
+            }
         }
         self.previous.clear();
         self.previous.push_str(source);
     }
 
-    fn next(&mut self) -> Option<String> {
-        if self.in_flight || self.pending.is_empty() || self.pending == self.submitted {
+    pub(super) fn observe_sealed(&mut self, source: &str) {
+        if source.trim().is_empty() || source.chars().count() > 4000 {
+            return;
+        }
+        if !self.previous.starts_with(source) {
+            self.previous = source.to_owned();
+        }
+        self.pending = VoicePreviewCandidate { source: source.to_owned(), sealed: true };
+    }
+
+    fn next(&mut self) -> Option<VoicePreviewCandidate> {
+        if self.in_flight || self.pending.source.is_empty() || self.pending == self.submitted {
             return None;
         }
         self.in_flight = true;
@@ -43,7 +61,7 @@ impl VoicePreview {
     fn receive(&mut self, prefix: &str, text: &str, more: bool) {
         self.in_flight = false;
         if !text.is_empty() && !prefix.is_empty()
-            && self.submitted.starts_with(prefix) && self.previous.starts_with(prefix)
+            && self.submitted.source.starts_with(prefix) && self.previous.starts_with(prefix)
         {
             // Keep the last readable translation while the recognizer revises
             // its words. A shorter result cannot replace a still-valid prefix.
@@ -58,11 +76,11 @@ impl VoicePreview {
                     self.updated.notify_one();
                 }
             }
-            if more && self.pending.is_empty() && self.previous.starts_with(&self.submitted) {
+            if more && self.pending.source.is_empty() && self.previous.starts_with(&self.submitted.source) {
                 self.pending.clone_from(&self.submitted);
             }
             if more {
-                self.submitted.clear();
+                self.submitted = VoicePreviewCandidate::default();
             }
         }
     }
@@ -189,7 +207,8 @@ impl WorkerInput {
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             let candidate = preview.lock().next();
                             if let Some(candidate) = candidate {
-                                write_voice_message(&mut stdin, "preview", candidate)?;
+                                let kind = if candidate.sealed { "sealed_preview" } else { "preview" };
+                                write_voice_message(&mut stdin, kind, candidate.source)?;
                             }
                         }
                     }
@@ -319,7 +338,7 @@ mod tests {
         preview.observe("第一句。下一");
         assert!(preview.next().is_none());
         preview.observe("第一句。第二句");
-        assert_eq!(preview.next().as_deref(), Some("第一句。"));
+        assert_eq!(preview.next().unwrap().source, "第一句。");
         assert!(preview.next().is_none());
         preview.observe("改过的第一句。第二句");
         preview.receive("第一句。", "First sentence.", false);
@@ -334,6 +353,21 @@ mod tests {
         assert!(preview.next().is_some());
         preview.receive("改过的第一句又变了。", "Corrected first sentence.", false);
         assert_eq!(preview.text(), Some("Corrected first sentence."));
+    }
+
+    #[test]
+    fn a_confirmed_pause_can_translate_the_last_unpunctuated_phrase() {
+        let mut preview = VoicePreview::default();
+        preview.observe("请带两份合同");
+        preview.observe("请带两份合同");
+        assert!(preview.next().is_none());
+        preview.observe_sealed("请带两份合同");
+        preview.observe("请带两份合同到前台");
+        let command = preview.next().unwrap();
+        assert!(command.sealed);
+        assert_eq!(command.source, "请带两份合同");
+        preview.receive("请带两份合同", "Please bring two copies of the contract.", false);
+        assert_eq!(preview.text(), Some("Please bring two copies of the contract."));
     }
 
     #[test]

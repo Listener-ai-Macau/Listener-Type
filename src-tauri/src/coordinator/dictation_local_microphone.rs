@@ -5,7 +5,8 @@ use crate::asr::local::companion_models::CompanionPreview;
 use crate::asr::local::companion_provider::{FinalSpeechCoverage, LocalPhrasePrefix};
 use crate::asr::volcengine::{LocalSpeechActivityState, LocalSpeechEvidence};
 
-const LOCAL_PREVIEW_FIRST_AUDIO_MS: u64 = 1_120;
+const LOCAL_PREVIEW_FIRST_AUDIO_MS: u64 = 800;
+const LOCAL_PREVIEW_INITIAL_RETRY_AUDIO_MS: u64 = 1_120;
 const LOCAL_PREVIEW_STEP_MS: u64 = 720;
 const LOCAL_PREVIEW_TAIL_MS: u64 = 250;
 const LOCAL_PHRASE_MIN_NEW_AUDIO_MS: u64 = 500;
@@ -40,11 +41,13 @@ struct LocalDictationEndpoint {
     editor: crate::personal_vad::PresenceEndpoint,
     submission: u64,
     last_preview: Option<Instant>,
+    last_confirmed_end: Option<u64>,
 }
 
 impl LocalDictationEndpoint {
     fn begin_editor_submission(&mut self, end_ms: u64) -> u64 {
         self.submission = self.submission.wrapping_add(1);
+        self.last_confirmed_end = None;
         self.editor.note_submission(Instant::now(), Some(end_ms), true);
         self.submission
     }
@@ -55,6 +58,7 @@ impl LocalDictationEndpoint {
         }
         if let Some(at) = confirmed_at {
             self.editor.confirm_delivery(at, Some(end_ms));
+            self.last_confirmed_end = Some(end_ms);
         } else {
             self.editor.settle_unconfirmed_delivery(Some(end_ms));
         }
@@ -297,6 +301,18 @@ fn local_phrase_boundary(cut: u64, delivered_end: u64) -> Option<u64> {
     (cut.saturating_sub(delivered_end) >= LOCAL_PHRASE_MIN_NEW_AUDIO_MS).then_some(cut)
 }
 
+fn local_closed_short_tail(
+    cut: u64, delivered_end: u64, evidence: LocalSpeechEvidence,
+) -> Option<u64> {
+    // The sealed cut already requires a full quiet window. A short tail also
+    // needs fresh canonical speech beyond the delivered audio, with no new onset.
+    (evidence.state == LocalSpeechActivityState::NonSpeech
+        && evidence.last_detected_speech_end_ms.is_some_and(|end| {
+            delivered_end < end && end < cut && cut <= evidence.analyzed_through_ms
+        }))
+    .then_some(cut)
+}
+
 #[cfg(target_os = "windows")]
 fn local_editor_target_is_listening(inner: &Arc<Inner>, session_id: SessionId) -> bool {
     let focus = {
@@ -380,14 +396,29 @@ fn spawn_companion_phrase_delivery(
 ) {
     async_runtime::spawn(async move {
         let mut delivery = LocalPhraseDelivery::default();
+        let mut updates = capture.audio.lock().activity.subscribe_updates();
         while local_dictation_is_active(&inner, owner) {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            if !local_editor_target_is_listening(&inner, owner) {
+            tokio::select! {
+                _ = updates.changed() => {},
+                _ = tokio::time::sleep(Duration::from_millis(80)) => {},
+            }
+            if !local_dictation_is_active(&inner, owner) {
+                break;
+            }
+            let voice_translation = inner.translation_modifier_seen.load(Ordering::Acquire)
+                && !pause_early_ever_delivered(&inner, owner)
+                && inner.voice_translation_warmup.lock().as_ref()
+                    .is_some_and(|warmup| warmup.session_id == owner);
+            if !voice_translation && !local_editor_target_is_listening(&inner, owner) {
+                continue;
+            }
+            let cut = capture.audio.lock().activity.confirmed_phrase_cut_ms();
+            if cut == 0 {
                 continue;
             }
             let delivered_end = capture.asr.local_phrase_prefix.lock().await.end_ms;
-            let cut = capture.audio.lock().activity.confirmed_phrase_cut_ms();
-            let boundary = local_phrase_boundary(cut, delivered_end);
+            let boundary = local_phrase_boundary(cut, delivered_end)
+                .or_else(|| local_closed_short_tail(cut, delivered_end, *capture.evidence.lock()));
             let Some(mut phrase) = delivery.next(delivered_end, boundary, Instant::now()) else {
                 continue;
             };
@@ -435,6 +466,22 @@ fn spawn_companion_phrase_delivery(
                     log::info!("[local-dictation] wake replay deferred session_id={owner} audio_end_ms={end}");
                 }
                 delivery.defer(phrase, Instant::now());
+                continue;
+            }
+            if voice_translation {
+                if local_dictation_is_active(&inner, owner)
+                    && !pause_early_ever_delivered(&inner, owner)
+                    && (source != DictationInputSource::EmbeddedBle
+                        || admit_local_device_phrase(&inner, owner, start == 0, &text).is_ok())
+                {
+                    let body = filter_automatic_wake_text(&inner, owner, &text, false);
+                    let prefs = inner.prefs.get();
+                    if let Some(warmup) = inner.voice_translation_warmup.lock().as_ref()
+                        .filter(|warmup| warmup.session_id == owner && warmup.get().matches(&prefs))
+                    {
+                        warmup.get().observe_sealed_preview(&body);
+                    }
+                }
                 continue;
             }
             let coordinator = Arc::clone(&inner);
@@ -658,6 +705,24 @@ fn append_companion_phrase(
         return LocalPhraseDispatch::Finished;
     };
     if delta.trim().is_empty() {
+        // A pause can certify the same text that a live split already wrote.
+        // Advance the audio checkpoint only for a confirmed matching receipt,
+        // without pasting the text a second time.
+        if sealed && provisional && display == before && !before.is_empty()
+            && capture.endpoint.lock().last_confirmed_end.is_some_and(|at| start < at && at <= end)
+        {
+            let had_receipt = capture.provisional_receipt.lock().take();
+            let mut ledger = inner.embedded_audio_pause_early_delivery.lock();
+            ledger.provisional_local_paste_session = None;
+            drop(ledger);
+            prefix.raw_text = raw;
+            prefix.end_ms = end;
+            let receipt = if inner.prefs.get().owner_activity_only {
+                had_receipt.map(|(receipt, _)| receipt)
+            } else { None };
+            asr.watch_tail_receipt(start, end, &prefix.raw_text, Arc::clone(&capture.evidence), receipt);
+            log::info!("[local-dictation] sealed confirmed editor prefix session_id={owner} audio_end_ms={end}");
+        }
         // An earlier paste request does not by itself certify a new audio
         // checkpoint. Finalization still sees the original provisional audio.
         return LocalPhraseDispatch::Finished;
@@ -873,15 +938,28 @@ fn spawn_local_dictation_preview(
         let mut sealed_preview = LocalPhrasePrefix::default();
         let mut observations = local_live_phrase::LivePhraseObservations::default();
         let mut provisional_phrase = LocalProvisionalPhraseTask::default();
+        let mut updates = capture.audio.lock().activity.subscribe_updates();
+        let mut retry_at = tokio::time::Instant::now();
+        let mut early_attempt_finished = false;
         while local_dictation_is_active(&inner, owner) {
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::select! {
+                _ = updates.changed() => {},
+                _ = tokio::time::sleep(Duration::from_millis(120)) => {},
+            }
             if !local_dictation_is_active(&inner, owner) {
                 break;
+            }
+            if tokio::time::Instant::now() < retry_at {
+                continue;
             }
             let evidence = *capture.evidence.lock();
             let Some(end) = local_preview_end_ms(evidence, previous_end) else {
                 continue;
             };
+            let early_attempt = previous_end == 0 && end < LOCAL_PREVIEW_INITIAL_RETRY_AUDIO_MS;
+            if early_attempt && early_attempt_finished {
+                continue;
+            }
             let mut starts_at_committed_audio = false;
             if let Ok(committed) = capture.asr.local_phrase_prefix.try_lock() {
                 advance_local_preview_checkpoint(&mut sealed_preview, &committed, end);
@@ -908,6 +986,11 @@ fn spawn_local_dictation_preview(
                 crate::asr::local::companion_models::preview(capture.asr.model, pcm).await
             };
             let attempt_end = if segment_complete { decoded_end } else { end };
+            if matches!(&result, Ok(CompanionPreview::Deferred)) {
+                retry_at = tokio::time::Instant::now() + Duration::from_millis(80);
+            } else if early_attempt {
+                early_attempt_finished = true;
+            }
             let text = match finish_local_preview_attempt(result, attempt_end, &mut previous_end) {
                 Ok(Some(text)) => text,
                 Ok(None) => continue,
@@ -917,6 +1000,12 @@ fn spawn_local_dictation_preview(
                 }
             };
             let audio_start = sealed_preview.end_ms;
+            if early_attempt && text.trim().is_empty() {
+                // Preserve the established first window when a short trial
+                // contains no recognizable speech yet.
+                previous_end = 0;
+                continue;
+            }
             *capture.preview_basis.lock() = LocalPreviewBasis {
                 start_ms: audio_start,
                 key: crate::transcript_boundary::content_key(&text),
@@ -1542,11 +1631,11 @@ mod local_microphone_tests {
         };
         assert_eq!(local_preview_end_ms(speech, 0), Some(1_600));
         assert_eq!(
-            local_preview_end_ms(LocalSpeechEvidence { analyzed_through_ms: 1_120, ..speech }, 0),
-            Some(1_120)
+            local_preview_end_ms(LocalSpeechEvidence { analyzed_through_ms: 800, ..speech }, 0),
+            Some(800)
         );
         assert_eq!(
-            local_preview_end_ms(LocalSpeechEvidence { analyzed_through_ms: 1_119, ..speech }, 0),
+            local_preview_end_ms(LocalSpeechEvidence { analyzed_through_ms: 799, ..speech }, 0),
             None
         );
         assert_eq!(local_preview_end_ms(speech, 1_600), None);
@@ -1578,6 +1667,53 @@ mod local_microphone_tests {
         assert_eq!(local_phrase_boundary(4_200, 4_400), None);
         assert_eq!(local_phrase_boundary(4_650, 4_200), None);
         assert_eq!(local_phrase_boundary(8_200, 4_200), Some(8_200));
+        let evidence = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::NonSpeech,
+            last_detected_speech_end_ms: Some(4_420),
+            analyzed_through_ms: 5_200,
+            ..Default::default()
+        };
+        assert_eq!(local_closed_short_tail(4_620, 4_200, evidence), Some(4_620));
+        assert_eq!(local_closed_short_tail(4_620, 4_420, evidence), None);
+        assert_eq!(local_closed_short_tail(4_620, 4_200, LocalSpeechEvidence {
+            state: LocalSpeechActivityState::PendingSpeech, ..evidence
+        }), None);
+    }
+
+    #[test]
+    fn sealed_checkpoint_cannot_use_an_older_editor_receipt() {
+        let mut endpoint = LocalDictationEndpoint::default();
+        let first = endpoint.begin_editor_submission(2_400);
+        endpoint.finish_editor_submission(first, 2_400, Some(Instant::now()));
+        assert_eq!(endpoint.last_confirmed_end, Some(2_400));
+        let second = endpoint.begin_editor_submission(3_000);
+        endpoint.finish_editor_submission(first, 2_400, Some(Instant::now()));
+        assert_eq!(endpoint.last_confirmed_end, None);
+        endpoint.finish_editor_submission(second, 3_000, Some(Instant::now()));
+        assert_eq!(endpoint.last_confirmed_end, Some(3_000));
+    }
+
+    #[tokio::test]
+    #[ignore = "uses installed local recognizers and neutral PCM"]
+    async fn native_early_local_preview_uses_the_same_spoken_opening() {
+        use crate::asr::local::companion_models::{prepare, preview, CompanionModel};
+        let pcm = std::fs::read(std::env::var_os("LISTENER_LIVE_PHRASE_REPLAY").unwrap()).unwrap();
+        for model in [CompanionModel::Paraformer, CompanionModel::SenseVoice] {
+            prepare(model).await.unwrap();
+            let mut keys = Vec::new();
+            for window in [LOCAL_PREVIEW_FIRST_AUDIO_MS, LOCAL_PREVIEW_INITIAL_RETRY_AUDIO_MS] {
+                let began = Instant::now();
+                let CompanionPreview::Decoded(text) =
+                    preview(model, pcm[..(window as usize * 32)].to_vec()).await.unwrap()
+                else { panic!("the isolated model was prepared"); };
+                let key = crate::transcript_boundary::content_key(&text);
+                println!("{model:?} window_ms={window} decode_ms={} chars={}", began.elapsed().as_millis(), key.chars().count());
+                keys.push(key);
+            }
+            assert!(!keys[1].is_empty());
+            let first: String = keys[0].chars().take(2).collect();
+            assert!(first.is_empty() || keys[1].starts_with(&first));
+        }
     }
 
     #[test]

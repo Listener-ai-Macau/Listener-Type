@@ -243,7 +243,8 @@ fn decode_segments(
     mut remaining: &[u8],
     mut decode: impl FnMut(&[u8]) -> Result<String, String>,
 ) -> Result<(String, usize, usize), String> {
-    let mut fragments = Vec::new();
+    let mut joined = String::new();
+    let mut segments = 0;
     let mut empty_segments = 0;
     while !remaining.is_empty() {
         let end = match kind {
@@ -260,10 +261,13 @@ fn decode_segments(
         if is_empty_local_decode(text) {
             empty_segments += 1;
         } else {
-            fragments.push(text.to_owned());
+            // A decoding window is a transport for model input, not a
+            // sentence or paragraph boundary.
+            super::companion_provider::append_local_phrase(&mut joined, text);
+            segments += 1;
         }
     }
-    Ok((fragments.join("\n"), fragments.len(), empty_segments))
+    Ok((joined, segments, empty_segments))
 }
 
 #[cfg(target_os = "windows")]
@@ -615,6 +619,11 @@ pub(crate) use windows::{prepare, preview, release, transcribe, transcribe_live,
 mod tests {
     use super::*;
 
+    fn nonflat_pcm(seconds: usize) -> Vec<u8> {
+        [800_i16.to_le_bytes(), (-800_i16).to_le_bytes()].concat()
+            .repeat(seconds * SAMPLE_RATE / 2)
+    }
+
     #[test]
     fn companion_flat_pcm_guard_does_not_discard_low_amplitude_voice() {
         let mut pcm = vec![0; SAMPLE_RATE * 2];
@@ -628,7 +637,7 @@ mod tests {
 
     #[test]
     fn companion_keeps_recognized_speech_when_the_next_segment_is_blank() {
-        let pcm = vec![1; 22 * SAMPLE_RATE * 2];
+        let pcm = nonflat_pcm(22);
         for blank in ["", "。", ". …"] {
             let mut responses = ["这两句已经识别出来了。", blank].into_iter();
             let (text, segments, empty_segments) = decode_segments(CompanionModel::Paraformer, &pcm, |_| {
@@ -642,8 +651,23 @@ mod tests {
     }
 
     #[test]
+    fn companion_chunk_boundaries_do_not_create_line_breaks_inside_speech() {
+        let pcm = nonflat_pcm(22);
+        for (before, after, joined) in [
+            ("看看还能不能再把", "分数扣少一点。", "看看还能不能再把分数扣少一点。"),
+            ("Please confirm", "the final numbers.", "Please confirm the final numbers."),
+        ] {
+            let mut responses = [before, after].into_iter();
+            let result = decode_segments(CompanionModel::Paraformer, &pcm, |_| {
+                Ok(responses.next().expect("two segments").to_owned())
+            }).unwrap();
+            assert_eq!(result, (joined.to_owned(), 2, 0));
+        }
+    }
+
+    #[test]
     fn companion_only_sentence_punctuation_is_blank_but_words_and_symbols_are_kept() {
-        let pcm = vec![1; SAMPLE_RATE * 2];
+        let pcm = nonflat_pcm(1);
         for kind in [CompanionModel::Paraformer, CompanionModel::SenseVoice] {
             assert_eq!(decode_segments(kind, &pcm, |_| Ok("。?!".into())).unwrap(), ("".into(), 0, 1));
             for output in ["I.", "好。", "C++", "%", "1.5"] {

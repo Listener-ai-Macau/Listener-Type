@@ -528,6 +528,12 @@ impl VoiceWarmup {
         }
     }
 
+    pub(crate) fn observe_sealed_preview(&self, text: &str) {
+        if !self.cancel.0.load(Ordering::Acquire) {
+            self.preview.lock().observe_sealed(text);
+        }
+    }
+
     pub(crate) fn preview_text(&self) -> Option<String> {
         self.preview.lock().text().map(|text| apply_target_script(text.to_owned(), &self.target))
     }

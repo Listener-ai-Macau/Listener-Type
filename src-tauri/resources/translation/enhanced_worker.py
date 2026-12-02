@@ -193,13 +193,14 @@ def _translate_enhanced(request, read_voice_message=None):
                     text = message['final']
                     _validate_text(text)
                     break
-                source_preview = message['preview']
+                sealed = 'sealed_preview' in message
+                source_preview = message['sealed_preview' if sealed else 'preview']
                 _validate_text(source_preview)
                 prefix = ''
                 translated = []
                 made_request = False
                 more = False
-                for value in _voice_preview_units(source_preview):
+                for value in _voice_preview_units(source_preview, sealed=sealed):
                     if value not in preview_cache:
                         # At most one new inference can be ahead of stop.
                         if len(preview_cache) >= 12:
@@ -268,12 +269,12 @@ def _validate_text(text):
         raise ValueError('local_translation_invalid_text')
 
 
-def _voice_preview_units(text):
+def _voice_preview_units(text, *, sealed=False):
     # Structured inputs and long sentences keep the full-context path.
     if '\n' in text or '\r' in text:
         return
     units = translation_sentences(text)
-    for unit in units[:-1]:
+    for unit in units if sealed else units[:-1]:
         if not 4 <= len(unit.strip()) <= 240 or not any(ch.isalnum() for ch in unit):
             break
         yield unit
@@ -310,7 +311,7 @@ def _read_voice_message():
     if len(raw) > 24000:
         raise ValueError('local_translation_invalid_text')
     message = json.loads(raw.decode('utf8'))
-    if not isinstance(message, dict) or len(message) != 1 or not message.keys() <= {'preview', 'final'}:
+    if not isinstance(message, dict) or len(message) != 1 or not message.keys() <= {'preview', 'sealed_preview', 'final'}:
         raise ValueError('local_translation_invalid_text')
     return message
 
