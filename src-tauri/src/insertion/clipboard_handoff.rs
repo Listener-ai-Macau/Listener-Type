@@ -705,6 +705,17 @@ impl PasteReceipt {
         let same_target = self.reader.as_ref().zip(reader)
             .and_then(|(old, new)| old.same_target_observation(new).ok());
         let owned = self.session_body.as_ref().map(|(id, body)| (*id, body.as_str()));
+        #[cfg(target_os = "windows")]
+        let recreated_append = same_target != Some(true) && allow_caret_continuation && !scope.replace
+            && self.observation.consumed && owned == Some((scope.session_id, scope.previous_body.as_str()))
+            && recreated_append_matches_document(self.observed_document.as_deref(), before, &scope.previous_body)
+            && self.reader.as_ref().zip(reader).is_some_and(|(previous, fresh)| {
+                previous.matches_remembered_append_anchor(fresh)
+                    && fresh.before().ok().as_ref().is_some_and(|(doc, selection)|
+                        before == Some((doc.as_str(), selection.as_str())))
+            });
+        #[cfg(target_os = "windows")]
+        let same_target = if recreated_append { Some(true) } else { same_target };
 
         #[cfg(target_os = "windows")]
         if same_target == Some(true) && allow_caret_continuation
@@ -724,6 +735,10 @@ impl PasteReceipt {
             owned, self.observation.consumed, self.observed_document.as_deref(),
             scope.session_id, &scope.previous_body, before, same_target, caret_end,
         );
+        #[cfg(target_os = "windows")]
+        if recreated_append && rejection.is_none() {
+            log::info!("[insertion] ordinary append confirmed a recreated editor session_id={}", scope.session_id);
+        }
         #[cfg(target_os = "windows")]
         if rejection == Some("document_changed") && allow_caret_continuation && !scope.replace {
             if let (Some(previous), Some((current, selected))) = (self.observed_document.as_deref(), before) {
@@ -759,6 +774,8 @@ impl PasteReceipt {
             // facts. An unavailable caret query cannot erase them. A later
             // revision still needs a fresh, positively observed end caret.
             self.observed_document = Some(after.into());
+            #[cfg(target_os = "windows")]
+            if let Some(reader) = self.reader.as_ref() { reader.remember_append_anchor(); }
         } else {
             self.session_body = None;
             self.observed_document = None;
@@ -1764,6 +1781,26 @@ fn session_range_rejection(
         Some(false) => Some("caret_moved"),
         None => Some("caret_unavailable"),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn recreated_append_matches_document(
+    previous: Option<&str>, current: Option<(&str, &str)>, body: &str,
+) -> bool {
+    !body.is_empty() && current.is_some_and(|(document, selection)|
+        selection.is_empty() && Some(document) == previous && unique_terminal_body(document, body))
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn recreated_editor_requires_an_exact_unambiguous_document_for_append() {
+    let document = "existing note: approved words";
+    assert!(recreated_append_matches_document(Some(document), Some((document, "")), "approved words"));
+    assert!(!recreated_append_matches_document(None, Some((document, "")), "approved words"));
+    assert!(!recreated_append_matches_document(Some(document), Some((document, "words")), "approved words"));
+    assert!(!recreated_append_matches_document(Some(document), Some(("different note: approved words", "")), "approved words"));
+    let duplicate = "approved words and approved words";
+    assert!(!recreated_append_matches_document(Some(duplicate), Some((duplicate, "")), "approved words"));
 }
 
 #[cfg(target_os = "windows")]

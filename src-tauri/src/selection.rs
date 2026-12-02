@@ -456,6 +456,16 @@ impl PasteReader {
         { let _ = other; Err("native editor identity unavailable".into()) }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn remember_append_anchor(&self) {
+        self.reader.remember_append_anchor();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn matches_remembered_append_anchor(&self, other: &Self) -> bool {
+        self.reader.matches_remembered_append_anchor(&other.reader)
+    }
+
     pub(crate) fn select_owned_suffix(&self, document: &str, expected: &str) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         { self.reader.select_owned_suffix(document, expected) }

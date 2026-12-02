@@ -398,13 +398,22 @@ impl Preparation {
     }
 }
 
-fn worker_request_owned(runtime: &Path, model: &Path, source: &str, text: &str, timeout: Duration, owner: &supervised::Request) -> Result<String, String> {
-    let script = format!("{}\n{}\n{}\n{}\n{WORKER}",
+fn light_worker_source() -> String {
+    format!("{}\n{}\n{}\n{}\n{WORKER}",
         include_str!("../resources/translation/date_fidelity.py"),
         include_str!("../resources/translation/time_fidelity.py"),
         include_str!("../resources/translation/signed_number_fidelity.py"),
-        include_str!("../resources/translation/currency_fidelity.py"));
-    supervised::run(runtime, &script, serde_json::json!({"text": text, "source": source, "model": model.join("model"), "tokenizer": model.join("sentencepiece.model")}), timeout, owner)
+        include_str!("../resources/translation/currency_fidelity.py"))
+}
+
+fn light_worker_parameters(model: &Path, source: &str) -> serde_json::Value {
+    serde_json::json!({"source": source, "model": model.join("model"), "tokenizer": model.join("sentencepiece.model")})
+}
+
+fn worker_request_owned(runtime: &Path, model: &Path, source: &str, text: &str, timeout: Duration, owner: &supervised::Request) -> Result<String, String> {
+    let mut parameters = light_worker_parameters(model, source);
+    parameters["text"] = text.into();
+    supervised::run(runtime, &light_worker_source(), parameters, timeout, owner)
 }
 
 #[cfg(test)]
@@ -471,10 +480,11 @@ fn apply_target_script(output: String, target: &str) -> String {
     }
 }
 
-/// Owns the enhanced translator and its disposable preview for one recording.
+/// Owns the selected offline translator and its preview for one recording.
 pub(crate) struct VoiceWarmup {
     source: String,
     target: String,
+    quality: LocalTranslationQuality,
     text: std::sync::mpsc::Sender<String>,
     preview: supervised::SharedVoicePreview,
     result: tokio::sync::oneshot::Receiver<Result<String, String>>,
@@ -487,7 +497,8 @@ impl VoiceWarmup {
         let source = prefs.translation_source_language.clone();
         let target = prefs.translation_target_language.clone();
         let target_code = language_code(&target)?;
-        if !enhanced::supports(&source, target_code) { return None; }
+        let quality = prefs.local_translation_quality;
+        let model = TranslationModel::for_pair(&source, target_code, quality).ok()?;
         let owner = supervised::Request::reserve(None).ok()?;
         let cancel = owner.cancel.clone();
         let done = cancel.clone();
@@ -497,25 +508,38 @@ impl VoiceWarmup {
         let (send_result, result) = tokio::sync::oneshot::channel();
         let worker_source = source.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let answer = root().and_then(|root|
-                enhanced::prepare_voice(&root, &worker_source, target_code, receive_text, worker_preview, &owner));
+            let answer = root().and_then(|root| match model {
+                TranslationModel::Standard(pair) => {
+                    let runtime = root.join(RUNTIME);
+                    let model = root.join(pair.asset.id);
+                    verify_inference_assets(&runtime, &owner)?;
+                    verify_inference_assets(&model, &owner)?;
+                    let worker = light_worker_source();
+                    let script = format!("__name__='listener_translation_worker'\n{worker}\nlight_main(deferred=True)\n");
+                    supervised::run_for_voice(&runtime, &script, light_worker_parameters(&model, &worker_source),
+                        receive_text, worker_preview, &owner)
+                }
+                TranslationModel::Enhanced =>
+                    enhanced::prepare_voice(&root, &worker_source, target_code, receive_text, worker_preview, &owner),
+            });
             drop(owner);
             done.store(true, Ordering::Release);
             let _ = send_result.send(answer);
         });
-        Some(Self { source, target, text, preview, result, cancel: supervised::CancelOnDrop(cancel) })
+        Some(Self { source, target, quality, text, preview, result, cancel: supervised::CancelOnDrop(cancel) })
     }
 
     pub(crate) fn enabled(prefs: &crate::types::UserPreferences) -> bool {
         cfg!(all(target_os = "windows", target_arch = "x86_64"))
             && prefs.translation_engine == crate::types::TranslationEngine::Local
-            && prefs.local_translation_quality == LocalTranslationQuality::Enhanced
-            && !prefs.translation_target_language.trim().is_empty()
+            && language_code(&prefs.translation_target_language).is_some_and(|target| {
+                TranslationModel::for_pair(&prefs.translation_source_language, target, prefs.local_translation_quality).is_ok()
+            })
     }
 
     pub(crate) fn matches(&self, prefs: &crate::types::UserPreferences) -> bool {
         Self::enabled(prefs) && self.source == prefs.translation_source_language
-            && self.target == prefs.translation_target_language
+            && self.target == prefs.translation_target_language && self.quality == prefs.local_translation_quality
     }
 
     pub(crate) fn cancel_flag(&self) -> std::sync::Arc<AtomicBool> {
@@ -572,6 +596,7 @@ mod tests {
         let warm = VoiceWarmup {
             source: "zh".into(),
             target: "yue".into(),
+            quality: LocalTranslationQuality::Enhanced,
             text,
             preview: supervised::SharedVoicePreview::default(),
             result,

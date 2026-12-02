@@ -32,7 +32,7 @@
       "version": "1.9",
       "asset": {
         "id": "argos-zh-en-1.9",
-        "url": "https://argos-net.com/v1/translate-zh_en-1_9.argosmodel",
+        "url": "https://data.argosopentech.com/argospm/v1/translate-zh_en-1_9.argosmodel",
         "bytes": 74481402,
         "sha256": "62e7af5a3a48b530e47b7b3e5c78c2de79073ecd815750d2bf3ab35b4a67da2d"
       }
@@ -43,7 +43,7 @@
       "version": "1.9",
       "asset": {
         "id": "argos-en-zh-1.9",
-        "url": "https://argos-net.com/v1/translate-en_zh-1_9.argosmodel",
+        "url": "https://data.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel",
         "bytes": 70743021,
         "sha256": "433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab"
       }

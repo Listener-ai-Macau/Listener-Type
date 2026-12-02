@@ -58,7 +58,7 @@ def chinese_clause_units(sentence):
     return [sentence[start:end] for start, end in zip(ends, ends[1:])]
 
 
-def translate(request):
+def load_light_translator(request, *, stream=False):
     # Windows' extension discovery can otherwise omit a .pyd at MAX_PATH,
     # reporting a misleading circular import. The customer profile/cache may
     # legitimately be deep or contain non-ASCII names; keep this local to the
@@ -73,9 +73,6 @@ def translate(request):
     import ctranslate2
     import sentencepiece
 
-    text = request['text']
-    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
-        raise ValueError('local_translation_invalid_text')
     source = request['source']
     if source not in {'zh', 'en'}:
         raise ValueError('local_translation_unsupported_pair')
@@ -85,6 +82,8 @@ def translate(request):
     os.chdir(model.parent)
     tokenizer = sentencepiece.SentencePieceProcessor(model_file=Path(request['tokenizer']).name)
     engine = ctranslate2.Translator(model.name, device='cpu', compute_type='int8', inter_threads=1, intra_threads=2)
+
+    decoded_chunks = {} if stream else None
 
     def paragraph(value):
         # Do not let the engine's default source limit silently discard a long
@@ -115,47 +114,141 @@ def translate(request):
             # Keep several complete hypotheses in the search. The narrower
             # search can omit an event and its daypart in an ordinary request.
             # This does not certify semantic accuracy; the result remains editable.
-            item = engine.translate_batch([chunk], beam_size=8, max_input_length=0,
-                                          max_decoding_length=1024, return_scores=False)[0].hypotheses[0]
-            if len(item) >= 1024:
-                raise ValueError('local_translation_output_limit')
-            decoded = tokenizer.decode(item).replace('\u2581', ' ').strip()
-            if not decoded:
-                raise ValueError('local_translation_empty_output')
+            key = tuple(chunk) if decoded_chunks is not None else None
+            decoded = decoded_chunks.get(key) if decoded_chunks is not None else None
+            if decoded is None:
+                item = engine.translate_batch([chunk], beam_size=8, max_input_length=0,
+                                              max_decoding_length=1024, return_scores=False)[0].hypotheses[0]
+                if len(item) >= 1024:
+                    raise ValueError('local_translation_output_limit')
+                decoded = tokenizer.decode(item).replace('\u2581', ' ').strip()
+                if not decoded:
+                    raise ValueError('local_translation_empty_output')
+                if decoded_chunks is not None and len(decoded_chunks) < 48:
+                    decoded_chunks[key] = decoded
             output.append(decoded)
         return ' '.join(output)
 
-    # Preserve paragraph boundaries, including empty lines, without uploading
-    # any draft or recording. Ordinary ASCII underscores are left intact.
-    output = []
-    for value in re.split(r'(\r\n|\r|\n)', text):
-        if not value.strip():
-            output.append(value)
-            continue
-        # A sentence model can hallucinate unrelated phrases when a list
-        # number such as "1." is submitted as a sentence by itself. Keep
-        # actual line-leading list markers outside the model; decimals like
-        # "1.5" do not match because the marker requires following space.
-        prefix, body = split_numbered_list_prefix(value)
-        translated, _ = preserve_explicit_years(body, paragraph(body), source)
-        if source == 'zh':
-            translated = preserve_next_weekdays(body, translated)
-        translated, _ = preserve_explicit_times(body, translated, source)
-        if source == 'zh':
-            # The last dot of a.m./p.m. also serves as a sentence terminator.
-            translated = re.sub(r'\b([ap]\.m\.)\.(?!\.)', r'\1', translated, flags=re.I)
-        require_signed_numbers(body, translated)
-        require_no_invented_dollar(body, translated, source)
-        output.append(prefix + body[:len(body) - len(body.lstrip())] + translated + body[len(body.rstrip()):])
-    return ''.join(output)
+    def translate_text(text):
+        _validate_text(text)
+        # Preserve paragraph boundaries, including empty lines, without uploading
+        # any draft or recording. Ordinary ASCII underscores are left intact.
+        output = []
+        for value in re.split(r'(\r\n|\r|\n)', text):
+            if not value.strip():
+                output.append(value)
+                continue
+            # A sentence model can hallucinate unrelated phrases when a list
+            # number such as "1." is submitted as a sentence by itself. Keep
+            # actual line-leading list markers outside the model; decimals like
+            # "1.5" do not match because the marker requires following space.
+            prefix, body = split_numbered_list_prefix(value)
+            translated, _ = preserve_explicit_years(body, paragraph(body), source)
+            if source == 'zh':
+                translated = preserve_next_weekdays(body, translated)
+            translated, _ = preserve_explicit_times(body, translated, source)
+            if source == 'zh':
+                # The last dot of a.m./p.m. also serves as a sentence terminator.
+                translated = re.sub(r'\b([ap]\.m\.)\.(?!\.)', r'\1', translated, flags=re.I)
+            require_signed_numbers(body, translated)
+            require_no_invented_dollar(body, translated, source)
+            output.append(prefix + body[:len(body) - len(body.lstrip())] + translated + body[len(body.rstrip()):])
+        return ''.join(output)
+
+    return translate_text
 
 
-if __name__ == '__main__':
+def _validate_text(text):
+    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+        raise ValueError('local_translation_invalid_text')
+
+
+def _voice_preview_units(text, *, sealed=False):
+    # Structured inputs and long sentences keep the full-context path.
+    if '\n' in text or '\r' in text:
+        return
+    units = translation_sentences(text)
+    for unit in units if sealed else units[:-1]:
+        if not 4 <= len(unit.strip()) <= 240 or not any(ch.isalnum() for ch in unit):
+            break
+        yield unit
+
+
+def _write_voice_preview(source, text, more):
+    frame = json.dumps({'source': source, 'preview': text, 'more': more}, ensure_ascii=False)
+    sys.stdout.buffer.write(frame.encode('utf8') + b'\n')
+    sys.stdout.buffer.flush()
+
+
+def _read_voice_message():
+    raw = sys.stdin.buffer.readline(24001)
+    if not raw:
+        raise ValueError('local_translation_cancelled')
+    if len(raw) > 24000:
+        raise ValueError('local_translation_invalid_text')
+    message = json.loads(raw.decode('utf8'))
+    if not isinstance(message, dict) or len(message) != 1 or not message.keys() <= {'preview', 'sealed_preview', 'final'}:
+        raise ValueError('local_translation_invalid_text')
+    return message
+
+
+def read_final_with_previews(read_message, cache, translate_unit, assemble):
+    while True:
+        message = read_message()
+        if 'final' in message:
+            _validate_text(message['final'])
+            return message['final']
+        sealed = 'sealed_preview' in message
+        source = message['sealed_preview' if sealed else 'preview']
+        _validate_text(source)
+        prefix, translated = '', []
+        made_request = more = False
+        for unit in _voice_preview_units(source, sealed=sealed):
+            if unit not in cache:
+                if len(cache) >= 12:
+                    break
+                # Yield after each new inference so a queued final can take priority.
+                if made_request:
+                    more = True
+                    break
+                made_request = True
+                try:
+                    cache[unit] = translate_unit(unit)
+                except (ValueError, TimeoutError, OSError):
+                    break
+            prefix += unit
+            translated.append(cache[unit])
+        try:
+            preview = assemble(translated)
+        except ValueError:
+            _write_voice_preview('', '', False)
+        else:
+            _write_voice_preview(prefix, preview, more)
+
+
+def translate(request):
+    _validate_text(request['text'])
+    return load_light_translator(request)(request['text'])
+
+
+def light_main(deferred=False):
     try:
-        raw = sys.stdin.buffer.read(24_001)
+        raw = sys.stdin.buffer.readline(24_001) if deferred else sys.stdin.buffer.read(24_001)
         if len(raw) > 24_000:
             raise ValueError('local_translation_invalid_text')
-        result = translate(json.loads(raw.decode('utf8')))
+        request = json.loads(raw.decode('utf8'))
+        if deferred:
+            translator = load_light_translator(request, stream=True)
+            separator = '' if request['source'] == 'en' else ' '
+            final = read_final_with_previews(
+                _read_voice_message, {}, translator,
+                lambda values: separator.join(value.strip() for value in values),
+            )
+            # Re-run the fidelity checks over the actual final input. Only
+            # identical tokenizer chunks can reuse earlier decoder output.
+            result = translator(final)
+        else:
+            result = translate(request)
         sys.stdout.buffer.write(json.dumps({'text': result}, ensure_ascii=False).encode('utf8'))
         sys.stdout.buffer.flush()
     except Exception as error:
@@ -170,3 +263,7 @@ if __name__ == '__main__':
         sys.stdout.buffer.flush()
         sys.stderr.write(type(error).__name__ + ': ' + str(error)[:600])
         sys.exit(1)
+
+
+if __name__ == '__main__':
+    light_main()

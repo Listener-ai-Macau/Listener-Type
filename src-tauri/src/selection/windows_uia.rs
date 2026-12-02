@@ -3,7 +3,7 @@
 //! Ctrl+C interrupts terminal jobs, so accessibility failure must remain an
 //! unavailable readback rather than falling back to a keyboard copy shortcut.
 
-use std::time::Duration;
+use std::{cell::OnceCell, time::Duration};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RPC_E_CHANGED_MODE, WPARAM};
 use windows::Win32::System::Com::{
@@ -14,6 +14,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_TextPatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
     UIA_ValuePatternId, UIA_PATTERN_ID, UIA_DocumentControlTypeId, UIA_IsReadOnlyAttributeId,
     TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End, TextUnit_Character, TextUnit_Line,
+    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetForegroundWindow, IsWindowUnicode, SendMessageTimeoutW,
@@ -312,12 +313,25 @@ impl Win32Edit {
     }
 }
 
+#[derive(Clone)]
+enum AppendEditorAnchor {
+    Native(usize),
+    Accessible {
+        parent: IUIAutomationElement,
+        property: UIA_PROPERTY_ID,
+        label: String,
+        control: UIA_CONTROLTYPE_ID,
+        process: i32,
+    },
+}
+
 pub(crate) struct WindowsSelectionReader {
     range_reader: PasteRangeReader,
     focused: IUIAutomationElement,
     automation: IUIAutomation,
     target_hwnd: usize,
     paste_observation_only: bool,
+    append_anchor: OnceCell<Option<AppendEditorAnchor>>,
     _apartment: ComApartment,
 }
 
@@ -464,6 +478,7 @@ impl WindowsSelectionReader {
             automation,
             target_hwnd,
             paste_observation_only,
+            append_anchor: OnceCell::new(),
         })
     }
 
@@ -499,7 +514,8 @@ impl WindowsSelectionReader {
             else { return Err(format!("accessibility COM duplication failed: {init}")); };
         Ok(Self { range_reader: self.range_reader.clone(), focused: self.focused.clone(),
             automation: self.automation.clone(), target_hwnd: self.target_hwnd,
-            paste_observation_only: self.paste_observation_only, _apartment: apartment })
+            paste_observation_only: self.paste_observation_only,
+            append_anchor: self.append_anchor.clone(), _apartment: apartment })
     }
 
     pub(crate) fn read_selected_text(&self) -> Result<String, String> {
@@ -658,6 +674,62 @@ impl WindowsSelectionReader {
             )?;
             if self.paste_snapshot()? != *before { return Err("native document changed during edit prediction".into()); }
             Ok(expected)
+        }
+    }
+
+    pub(crate) fn remember_append_anchor(&self) {
+        self.append_anchor.get_or_init(|| self.capture_append_anchor());
+    }
+
+    fn capture_append_anchor(&self) -> Option<AppendEditorAnchor> {
+        if !self.is_current() { return None; }
+        if let Some(edit) = self.win32_edit().filter(|edit| edit.belongs_to(self.target_hwnd)) {
+            return Some(AppendEditorAnchor::Native(edit.0.0 as usize));
+        }
+
+        // Some editors replace the focused accessibility object on render.
+        // Capture a unique identifier within a surviving parent while the
+        // original editor is still observable. Text and HWND alone are not an anchor.
+        unsafe {
+            let walker = self.automation.ControlViewWalker().ok()?;
+            let parent = walker.GetParentElement(&self.focused).ok()?;
+            let id = self.focused.CurrentAutomationId().ok()?.to_string();
+            let (property, label) = if id.trim().is_empty() {
+                (UIA_NamePropertyId, self.focused.CurrentName().ok()?.to_string())
+            } else {
+                (UIA_AutomationIdPropertyId, id)
+            };
+            if label.trim().is_empty() { return None; }
+            let condition = self.automation.CreatePropertyCondition(
+                property, &windows::core::VARIANT::from(label.as_str())).ok()?;
+            let matches = parent.FindAll(TreeScope_Descendants, &condition).ok()?;
+            if matches.Length().ok()? != 1
+                || !self.automation.CompareElements(&matches.GetElement(0).ok()?, &self.focused).ok()?.as_bool()
+                || !self.is_current() {
+                return None;
+            }
+            Some(AppendEditorAnchor::Accessible {
+                parent, property, label,
+                control: self.focused.CurrentControlType().ok()?,
+                process: self.focused.CurrentProcessId().ok()?,
+            })
+        }
+    }
+
+    pub(crate) fn matches_remembered_append_anchor(&self, other: &Self) -> bool {
+        if self.target_hwnd != other.target_hwnd { return false; }
+        let Some(Some(prior)) = self.append_anchor.get() else { return false; };
+        match (prior, other.capture_append_anchor()) {
+            (AppendEditorAnchor::Native(a), Some(AppendEditorAnchor::Native(b))) => *a == b,
+            (AppendEditorAnchor::Accessible { parent: old_parent, property: old_property,
+                label: old_label, control: old_control, process: old_process },
+             Some(AppendEditorAnchor::Accessible { parent, property, label, control, process })) => {
+                *old_property == property && *old_label == label && *old_control == control
+                    && *old_process == process
+                    && unsafe { self.automation.CompareElements(old_parent, &parent) }
+                        .is_ok_and(|same| same.as_bool())
+            }
+            _ => false,
         }
     }
 

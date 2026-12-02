@@ -3894,6 +3894,7 @@ fn run_local_wake_confirmation_once(
     if context.multilingual {
         let boosted = crate::wake_phrase::gain_normalized_pcm16(pcm);
         let result = crate::wake_multilingual::confirm(&boosted, phrase, cancelled)?;
+        let examined_pcm_bytes = result.examined_pcm_bytes;
         return Ok(LocalWakeConfirmation {
             matched: result.matched,
             phrase_relation: if result.matched {
@@ -3907,12 +3908,14 @@ fn run_local_wake_confirmation_once(
             phonetic_best_distance: usize::MAX,
             phonetic_best_window_start: usize::MAX,
             inference_ms: result.inference_ms,
-            snapshot_pcm_ms,
+            snapshot_pcm_ms: examined_pcm_bytes / 32,
             recovered_keyword_end_seconds: result.keyword_end_seconds,
             activation_text: result.activation_text,
-            source_window: context.source_origin_bytes.checked_add(pcm.len()).map(|end_bytes| {
-                LocalConfirmationCoverage { start_bytes: context.source_origin_bytes, end_bytes }
-            }),
+            source_window: context.source_origin_bytes.checked_add(examined_pcm_bytes)
+                .filter(|end_bytes| *end_bytes > context.source_origin_bytes)
+                .map(|end_bytes| LocalConfirmationCoverage {
+                    start_bytes: context.source_origin_bytes, end_bytes,
+                }),
         });
     }
     // Boost toward KWS/ASR training levels (min 8x): candidate PCM arrives far
@@ -4128,7 +4131,8 @@ async fn confirm_terminal_local_windows(
 ) -> Option<(LocalWakeConfirmation, usize, usize)> {
     let mut last = None;
     let windows = if multilingual {
-        vec![(pcm[..pcm.len().min(3 * 32_000)].to_vec(), 0)]
+        let limit = crate::wake_multilingual::confirmation_pcm_limit(phrase);
+        vec![(pcm[..pcm.len().min(limit) & !1].to_vec(), 0)]
     } else {
         terminal_local_confirmation_windows(pcm)
     };

@@ -359,7 +359,7 @@ impl Runtime {
                 if !crate::asr::local::companion_models::sensevoice_wake_ready() {
                     return Err("请先在本地语音识别设置中下载 SenseVoice。".into());
                 }
-                WakeDetector::Speech(crate::wake_multilingual::SpeechGate::new()?)
+                WakeDetector::Speech(crate::wake_multilingual::SpeechGate::new(&config_for_start.phrase)?)
             } else {
                 crate::asr::local::wake_helper::preload()?;
                 WakeDetector::Mandarin(crate::wake_phrase::StreamingDetector::new_strict(&config_for_start.phrase)?)

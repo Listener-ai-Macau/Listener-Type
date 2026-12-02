@@ -187,40 +187,12 @@ def _translate_enhanced(request, read_voice_message=None):
         preview_cache = {}
         compact_cjk = target in {'zh', 'yue'}
         if read_voice_message is not None:
-            while True:
-                message = read_voice_message()
-                if 'final' in message:
-                    text = message['final']
-                    _validate_text(text)
-                    break
-                sealed = 'sealed_preview' in message
-                source_preview = message['sealed_preview' if sealed else 'preview']
-                _validate_text(source_preview)
-                prefix = ''
-                translated = []
-                made_request = False
-                more = False
-                for value in _voice_preview_units(source_preview, sealed=sealed):
-                    if value not in preview_cache:
-                        # At most one new inference can be ahead of stop.
-                        if len(preview_cache) >= 12:
-                            break
-                        if made_request:
-                            more = True
-                            break
-                        made_request = True
-                        try:
-                            preview_cache[value] = translate_unit(value, preview=True)
-                        except (ValueError, TimeoutError, OSError):
-                            break
-                    prefix += value
-                    translated.append(preview_cache[value][0])
-                try:
-                    preview_text = assemble_translations(translated, max_bytes=36_000, compact_cjk=compact_cjk)
-                except ValueError:
-                    _write_voice_preview('', '', False)
-                else:
-                    _write_voice_preview(prefix, preview_text, more)
+            text = read_final_with_previews(
+                read_voice_message, preview_cache,
+                lambda value: translate_unit(value, preview=True),
+                lambda values: assemble_translations(
+                    [value[0] for value in values], max_bytes=36_000, compact_cjk=compact_cjk),
+            )
 
         def translate_final(groups):
             outputs, restored = [], 0
@@ -264,22 +236,6 @@ def _translate_enhanced(request, read_voice_message=None):
         monitor.join(timeout=2)
 
 
-def _validate_text(text):
-    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
-        raise ValueError('local_translation_invalid_text')
-
-
-def _voice_preview_units(text, *, sealed=False):
-    # Structured inputs and long sentences keep the full-context path.
-    if '\n' in text or '\r' in text:
-        return
-    units = translation_sentences(text)
-    for unit in units if sealed else units[:-1]:
-        if not 4 <= len(unit.strip()) <= 240 or not any(ch.isalnum() for ch in unit):
-            break
-        yield unit
-
-
 def _voice_final_groups(text, preview_cache):
     if not preview_cache or '\n' in text or '\r' in text:
         yield text, None
@@ -296,24 +252,6 @@ def _voice_final_groups(text, preview_cache):
         yield unit, cached
     if pending:
         yield ''.join(pending), None
-
-
-def _write_voice_preview(source, text, more):
-    frame = json.dumps({'source': source, 'preview': text, 'more': more}, ensure_ascii=False)
-    sys.stdout.buffer.write(frame.encode('utf8') + b'\n')
-    sys.stdout.buffer.flush()
-
-
-def _read_voice_message():
-    raw = sys.stdin.buffer.readline(24001)
-    if not raw:
-        raise ValueError('local_translation_cancelled')
-    if len(raw) > 24000:
-        raise ValueError('local_translation_invalid_text')
-    message = json.loads(raw.decode('utf8'))
-    if not isinstance(message, dict) or len(message) != 1 or not message.keys() <= {'preview', 'sealed_preview', 'final'}:
-        raise ValueError('local_translation_invalid_text')
-    return message
 
 
 def enhanced_main(deferred=False):

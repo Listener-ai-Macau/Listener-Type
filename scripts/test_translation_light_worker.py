@@ -12,7 +12,7 @@ import unittest
 
 resources = Path(__file__).resolve().parents[1] / 'src-tauri/resources/translation'
 bundle = '\n'.join((resources / name).read_text(encoding='utf8') for name in
-                   ['date_fidelity.py', 'time_fidelity.py', 'worker.py'])
+                   ['date_fidelity.py', 'time_fidelity.py', 'signed_number_fidelity.py', 'currency_fidelity.py', 'worker.py'])
 fixture = '''
 import sys, types
 class Tokenizer:
@@ -23,21 +23,34 @@ class Engine:
     def __init__(self, *args, **kwargs):
         assert kwargs['device'] == 'cpu' and kwargs['compute_type'] == 'int8'
     def translate_batch(self, chunks, **kwargs):
-        return [types.SimpleNamespace(hypotheses=[[REPLIES[chunk[0].strip()]]]) for chunk in chunks]
+        return [types.SimpleNamespace(hypotheses=[[REPLIES.pop(chunk[0].strip()) if UNIQUE
+                                                     else REPLIES[chunk[0].strip()]]]) for chunk in chunks]
 sys.modules['sentencepiece'] = types.SimpleNamespace(SentencePieceProcessor=Tokenizer)
 sys.modules['ctranslate2'] = types.SimpleNamespace(Translator=Engine)
 '''
 
 
 class LightWorker(unittest.TestCase):
-    def run_worker(self, source, replies, language='zh'):
+    def run_worker(self, source, replies, language='zh', frames=None):
+        deferred = frames is not None
         with tempfile.TemporaryDirectory() as root:
-            request = {'source': language, 'text': source, 'model': str(Path(root) / 'model'),
+            request = {'source': language, 'model': str(Path(root) / 'model'),
                        'tokenizer': str(Path(root) / 'sentencepiece.model')}
-            code = 'REPLIES=' + repr(replies) + '\n' + fixture + '\n' + bundle
-            process = subprocess.run([sys.executable, '-I', '-S', '-X', 'utf8', '-c', code],
-                                     input=json.dumps(request), text=True, encoding='utf8', capture_output=True, timeout=10)
-            self.assertNotIn('local_translation_runtime_failed', process.stdout, process.stderr)
+            if not deferred:
+                request['text'] = source
+            code = ('REPLIES=' + repr(replies) + '\nUNIQUE=' + repr(deferred) + '\n' + fixture
+                    + ("\n__name__='listener_translation_worker'\n" if deferred else '\n') + bundle
+                    + ('\nlight_main(deferred=True)\n' if deferred else ''))
+            script = code.encode('utf8')
+            header = json.dumps(request).encode('utf8')
+            if deferred:
+                header += b'\n' + b''.join(json.dumps(frame).encode('utf8') + b'\n' for frame in frames)
+            bootstrap = "import sys; exec(compile(sys.stdin.buffer.read(int(sys.argv[1])), '<listener-translation>', 'exec'))"
+            process = subprocess.run([sys.executable, '-I', '-S', '-X', 'utf8', '-c', bootstrap, str(len(script))],
+                                     input=script + header, capture_output=True, timeout=10)
+            self.assertNotIn(b'local_translation_runtime_failed', process.stdout, process.stderr)
+            if deferred:
+                return process.returncode, [json.loads(frame) for frame in process.stdout.splitlines()]
             return process.returncode, json.loads(process.stdout)
 
     def test_light_route_corrects_only_source_backed_clock_facts(self):
@@ -67,9 +80,27 @@ class LightWorker(unittest.TestCase):
         self.assertEqual(self.run_worker('', {}), (1, {'error': 'local_translation_invalid_text'}))
         self.assertEqual(self.run_worker('hello', {}, 'ja'), (1, {'error': 'local_translation_unsupported_pair'}))
 
-    def test_bundled_script_fits_windows_command_line(self):
-        command = subprocess.list2cmdline(['C:/example/runtime/python.exe', '-I', '-S', '-X', 'utf8', '-c', bundle])
-        self.assertLess(len(command.encode('utf-16-le')) // 2, 32767)
+    def test_light_voice_reuses_confirmed_words_and_retranslates_a_changed_tail(self):
+        first = '会议今天开始。'
+        second = '务必阅读资料。'
+        changed = '务必保存资料。'
+        frames = [
+            {'sealed_preview': first + second},
+            {'sealed_preview': first + second},
+            {'final': first + changed},
+        ]
+        code, replies = self.run_worker(None, {
+            first: 'The meeting starts today.',
+            second: 'Please read the material.',
+            changed: 'Please save the material.',
+        }, frames=frames)
+        self.assertEqual(code, 0)
+        self.assertEqual(replies[0], {'source': first, 'preview': 'The meeting starts today.', 'more': True})
+        self.assertEqual(replies[1], {
+            'source': first + second, 'preview': 'The meeting starts today. Please read the material.',
+            'more': False,
+        })
+        self.assertEqual(replies[2], {'text': 'The meeting starts today. Please save the material.'})
 
 
 if __name__ == '__main__':

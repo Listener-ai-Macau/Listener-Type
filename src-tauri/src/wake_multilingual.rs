@@ -77,12 +77,22 @@ fn words(text: &str) -> Vec<String> {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn confirmation_pcm_limit(phrase: &str) -> usize {
+    // The common short commands still use the original three-second window.
+    // Longer valid custom phrases share the firmware's five-second audio cap.
+    let speech_ms = phrase.chars().filter(|ch| !ch.is_whitespace())
+        .map(|ch| if is_han(ch) { 260 } else { 150 }).sum::<usize>();
+    (speech_ms + 600).clamp(3_000, 5_000) * 32
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) struct Confirmation {
     pub(crate) matched: bool,
     pub(crate) transcript_chars: usize,
     pub(crate) keyword_end_seconds: Option<f32>,
     pub(crate) activation_text: Option<crate::transcript_boundary::LocalActivationTextEvidence>,
     pub(crate) inference_ms: u64,
+    pub(crate) examined_pcm_bytes: usize,
 }
 
 #[cfg(target_os = "windows")]
@@ -100,8 +110,9 @@ pub(crate) fn confirm(
         keyword_end_seconds: None,
         activation_text: None,
         inference_ms: 0,
+        examined_pcm_bytes: 0,
     };
-    let pcm = &pcm[..pcm.len().min(3 * 32_000)];
+    let pcm = &pcm[..pcm.len().min(confirmation_pcm_limit(phrase)) & !1];
     if !live() || pcm.len() < 8_000 {
         return Ok(confirmation);
     }
@@ -121,6 +132,7 @@ pub(crate) fn confirm(
                 break;
             }
             let transcript = model.probe_wake_candidate(&pcm[..end])?;
+            confirmation.examined_pcm_bytes = confirmation.examined_pcm_bytes.max(end);
             confirmation.transcript_chars = transcript.text.chars().count();
             let observed = words(&transcript.text);
             if command.is_empty() || !observed.starts_with(&command) {
@@ -184,17 +196,24 @@ pub(crate) struct SpeechGate {
     utterance_floor: u64,
     utterance_start: Option<u64>,
     next_probe: usize,
+    probe_ms: Vec<u64>,
+    limit: u64,
 }
 
 #[cfg(target_os = "windows")]
 impl SpeechGate {
-    pub(crate) fn new() -> Result<Self, String> {
+    pub(crate) fn new(phrase: &str) -> Result<Self, String> {
         use crate::speech_vad_windows::{ensure_vad_model, VadRuntime, VAD_MIN_SPEECH_SECONDS};
+        let limit = confirmation_pcm_limit(phrase) as u64;
+        let mut probe_ms = vec![1120, 1760, 2720];
+        if limit > 3 * 32_000 {
+            probe_ms.push(limit / 32 - 160);
+        }
         let model = ensure_vad_model()?;
         let root = crate::persistence::speaker_verification_root().map_err(|error| error.to_string())?;
         Ok(Self { vad: VadRuntime::load(&root, &model, VAD_MIN_SPEECH_SECONDS)?,
             pending: Vec::new(), accepted_end: 0, vad_origin: 0, utterance_floor: 0,
-            utterance_start: None, next_probe: 0 })
+            utterance_start: None, next_probe: 0, probe_ms, limit })
     }
 
     pub(crate) fn accepted_end(&self) -> u64 {
@@ -206,7 +225,6 @@ impl SpeechGate {
         // The detector needs several speech frames before it reports active.
         // Keep audio from before that report, including the first phoneme.
         const START_LOOKBACK_BYTES: u64 = 18 * FRAME_BYTES as u64;
-        const PROBE_MS: [u64; 3] = [1120, 1760, 2720];
         if start != self.accepted_end {
             self.vad.reset();
             self.pending.clear();
@@ -233,12 +251,12 @@ impl SpeechGate {
             if self.vad.detected() {
                 let start = end.saturating_sub(START_LOOKBACK_BYTES).max(self.utterance_floor);
                 let began = *self.utterance_start.get_or_insert(start);
-                if self.next_probe < PROBE_MS.len() && end - began >= PROBE_MS[self.next_probe] * 32 {
-                    probe = Some((began, end));
+                if self.probe_ms.get(self.next_probe).is_some_and(|threshold| end - began >= threshold * 32) {
+                    probe = Some((began, end.min(began + self.limit)));
                     self.next_probe += 1;
                 }
             } else if let Some(began) = self.utterance_start.take() {
-                if self.next_probe < PROBE_MS.len() && end - began <= 3 * 32_000 {
+                if self.next_probe < self.probe_ms.len() && end - began <= self.limit {
                     probe = Some((began, end));
                 }
                 self.next_probe = 0;
@@ -281,6 +299,15 @@ mod tests {
             backwards.reverse();
             assert!(keyword_boundary(&words(phrase), &tokens, &backwards, duration).is_none());
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn longer_custom_commands_extend_only_their_own_pcm_window() {
+        assert_eq!(confirmation_pcm_limit("Hello Listener"), 3 * 32_000);
+        assert_eq!(confirmation_pcm_limit("開始錄音"), 3 * 32_000);
+        assert!(confirmation_pcm_limit("小助手請幫我打開聽寫工具") > 3 * 32_000);
+        assert_eq!(confirmation_pcm_limit(&"A".repeat(32)), 5 * 32_000);
     }
 
     #[test]
