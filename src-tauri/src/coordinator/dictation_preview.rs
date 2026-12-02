@@ -3109,8 +3109,9 @@ fn live_delivery_display_text(
 ) -> Option<String> {
     // The phrase detector can open a session even when the provider's early
     // text begins with another speaker and places the real wake phrase later.
-    // Normalize the same proven control prefix used by capsule and final
-    // before checking for an ambiguous, still-unstripped lead-in.
+    // Share the capsule and final render, but decide whether the unresolved
+    // lead-in is safe in the original source coordinates. Searching the body
+    // after consuming a wake can mistake a later literal mention for control.
     let resolved = resolve_automatic_wake_text(inner, session_id, raw_text, partial);
     let text = resolved.text;
     let wake_phrase = inner
@@ -3125,7 +3126,7 @@ fn live_delivery_display_text(
         .unwrap_or_else(|| pause_early_admitted_source_key(inner, session_id));
     if !resolved.activation_resolved && wake_phrase
         .as_deref()
-        .is_some_and(|phrase| automatic_wake_has_unstripped_lead_in(&text, phrase, &admitted_source_key))
+        .is_some_and(|phrase| automatic_wake_has_unstripped_lead_in(raw_text, phrase, &admitted_source_key))
     {
         pause_early_note_gate_blocked(inner, session_id, "unstripped_pre_wake_lead_in");
         return None;

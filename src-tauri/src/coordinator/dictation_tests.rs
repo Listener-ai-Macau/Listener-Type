@@ -2617,6 +2617,27 @@ fn automatic_wake_does_not_early_paste_a_long_unstripped_pre_wake_lead_in() {
 }
 
 #[test]
+fn consumed_leading_wake_does_not_block_the_first_editor_phrase() {
+    let coordinator = Coordinator::new();
+    let inner = &coordinator.inner;
+    let session = new_session_id();
+    let mut prefs = inner.prefs.get();
+    prefs.active_style_pack_id = crate::types::BUILTIN_STYLE_PACK_RAW_ID.into();
+    prefs.remove_filler_words = false;
+    inner.prefs.set(prefs).unwrap();
+    arm_automatic_wake_text_guard(inner, session, "开始录音".into(), 0);
+
+    let body = "我想解释开始录音这几个字，后面的话也要正常出现。";
+    assert!(super::automatic_wake_has_unstripped_lead_in(body, "开始录音", ""));
+    let source = format!("开始录音，{body}");
+    assert_eq!(super::filter_dictation_visual_preview_text(inner, session, &source), body);
+    assert_eq!(super::pause_early_display_text(inner, session, &source).as_deref(), Some(body));
+    assert_eq!(super::filter_automatic_wake_text(inner, session, &source, false), body);
+    assert!(super::pause_early_display_text(inner, session,
+        "旁边的人还在讲话，开始录音，今天下午开会。").is_none());
+}
+
+#[test]
 fn later_wake_phrase_in_admitted_body_does_not_block_streaming_continuation() {
     use super::embedded_audio_partial_preview_stability_key as key;
     // 65e0f89a: the first sentence was submitted at 00:55:37.090Z.

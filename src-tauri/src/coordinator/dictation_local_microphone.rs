@@ -399,11 +399,10 @@ fn spawn_companion_phrase_delivery(
                     if span > crate::asr::local::companion_models::MAX_LIVE_PHRASE_PCM_BYTES / 32 {
                         continue;
                     }
-                    let pcm = capture.asr.preview_pcm(end, span);
-                    if pcm.len() != span * 32 {
+                    let Some((samples, pcm)) = capture.asr.sealed_phrase_audio(start, end) else {
                         delivery.defer(phrase, Instant::now());
                         continue;
-                    }
+                    };
                     let current = Arc::clone(&inner);
                     let result = crate::asr::local::companion_models::transcribe_live(
                         capture.asr.model,
@@ -419,6 +418,9 @@ fn spawn_companion_phrase_delivery(
                         delivery.defer(phrase, Instant::now());
                         continue;
                     };
+                    // Record the unformatted result. Finalization can reuse it
+                    // only if its sealed VAD range exactly matches these samples.
+                    capture.asr.remember_sealed_phrase_decode(samples, &text);
                     let text = crate::asr::local::punctuation::restore_chinese_phrase_punctuation(text).await;
                     let text: Arc<str> = text.into();
                     phrase.text = Some(Arc::clone(&text));

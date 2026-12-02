@@ -36,8 +36,14 @@ pub(crate) struct CompanionDictationAsr {
     pub(crate) model: CompanionModel,
     pub(crate) local_phrase_prefix: tokio::sync::Mutex<LocalPhrasePrefix>,
     buffer: Mutex<LocalCaptureAudio>,
+    sealed_phrase_decode: Mutex<Option<SealedPhraseDecode>>,
     cancel_generation: AtomicU64,
     tail_recovery: LocalTailRecovery,
+}
+
+struct SealedPhraseDecode {
+    samples: std::ops::Range<u64>,
+    text: String,
 }
 
 enum LocalCaptureAudio {
@@ -86,6 +92,7 @@ impl CompanionDictationAsr {
             model,
             local_phrase_prefix: tokio::sync::Mutex::new(LocalPhrasePrefix::default()),
             buffer: Mutex::new(LocalCaptureAudio::Recording(Vec::new())),
+            sealed_phrase_decode: Mutex::new(None),
             cancel_generation: AtomicU64::new(0),
             tail_recovery: LocalTailRecovery::default(),
         }
@@ -148,6 +155,8 @@ impl CompanionDictationAsr {
             None => None,
         };
         let end = coverage.map_or(captured, |coverage| coverage.decode_end(delivered, captured));
+        let ready = self.sealed_phrase_decode.lock().take()
+            .filter(|decode| decode.samples == (delivered..end));
         log::info!(
             "[local-dictation] final audio captured_ms={} delivered_ms={} decode_ms={} vad_sealed={}",
             captured / 16, delivered / 16, (end - delivered) / 16, coverage.is_some(),
@@ -172,13 +181,18 @@ impl CompanionDictationAsr {
         }
         // The review owns its context once it has published owner verification.
         *self.buffer.lock() = LocalCaptureAudio::Released;
-        let mut pcm = Arc::into_inner(pcm).expect("the finalizer owns the PCM");
-        pcm.truncate((end * 2) as usize);
-        if delivered != 0 {
-            pcm = pcm.split_off((delivered * 2) as usize);
-        }
-        let tail = pcm;
-        let result = self.transcribe_final_pcm(tail, audio_timeout).await;
+        let result = if let Some(ready) = ready {
+            let duration_ms = (end - delivered) / 16;
+            log::info!("[local-dictation] reused sealed phrase decode audio_ms={duration_ms}");
+            Ok(RawTranscript { text: ready.text, duration_ms })
+        } else {
+            let mut pcm = Arc::into_inner(pcm).expect("the finalizer owns the PCM");
+            pcm.truncate((end * 2) as usize);
+            if delivered != 0 {
+                pcm = pcm.split_off((delivered * 2) as usize);
+            }
+            self.transcribe_final_pcm(pcm, audio_timeout).await
+        };
         if verified_extension {
             let reviewed = match &result {
                 Ok(decoded) => self.tail_recovery.finish(delivered, end, captured, coverage_deadline).await
@@ -223,6 +237,22 @@ impl CompanionDictationAsr {
         self.buffer.lock().recording().get(..bytes).map(<[u8]>::to_vec)
     }
 
+    pub(crate) fn sealed_phrase_audio(
+        &self, start_ms: u64, end_ms: u64,
+    ) -> Option<(std::ops::Range<u64>, Vec<u8>)> {
+        let samples = start_ms.checked_mul(16)?..end_ms.checked_mul(16)?;
+        let pcm = self.audio_samples(samples.start.try_into().ok()?, samples.end.try_into().ok()?)?;
+        Some((samples, pcm))
+    }
+
+    pub(crate) fn remember_sealed_phrase_decode(&self, samples: std::ops::Range<u64>, text: &str) {
+        let text = text.trim();
+        *self.sealed_phrase_decode.lock() = (!text.is_empty()).then(|| SealedPhraseDecode {
+            samples,
+            text: text.to_owned(),
+        });
+    }
+
     fn audio_samples(&self, start: usize, end: usize) -> Option<Vec<u8>> {
         let range = start.checked_mul(2)?..end.checked_mul(2)?;
         let buffer = self.buffer.lock();
@@ -256,6 +286,7 @@ impl CompanionDictationAsr {
     pub fn cancel(&self) {
         self.cancel_generation.fetch_add(1, Ordering::SeqCst);
         self.tail_recovery.retire();
+        self.sealed_phrase_decode.lock().take();
         *self.buffer.lock() = LocalCaptureAudio::Released;
     }
 }
@@ -315,6 +346,69 @@ fn pcm_duration_ms(pcm: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::FinalSpeechCoverage;
+    #[cfg(target_os = "windows")]
+    use super::{CompanionDictationAsr, CompanionModel};
+    #[cfg(target_os = "windows")]
+    use crate::recorder::AudioConsumer;
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn sealed_phrase_decode_requires_the_complete_matching_sample_range() {
+        let asr = CompanionDictationAsr::new(CompanionModel::Paraformer);
+        // Even a millisecond at the right length must not be copied from an
+        // earlier offset when the requested end has not been recorded.
+        asr.consume_pcm_chunk(&[0; 64]);
+        assert!(asr.sealed_phrase_audio(2, 3).is_none());
+        let (samples, pcm) = asr.sealed_phrase_audio(0, 2).unwrap();
+        assert_eq!(samples, 0..32);
+        assert_eq!(pcm.len(), 64);
+        asr.remember_sealed_phrase_decode(samples, "已确认的整句。");
+        let final_result = asr.transcribe(None, std::time::Duration::from_secs(1)).await.unwrap();
+        assert_eq!(final_result.text, "已确认的整句。");
+
+        let asr = CompanionDictationAsr::new(CompanionModel::Paraformer);
+        asr.consume_pcm_chunk(&[0; 66]);
+        let (samples, _) = asr.sealed_phrase_audio(0, 2).unwrap();
+        asr.remember_sealed_phrase_decode(samples, "只有前一段。");
+        let final_result = asr.transcribe(None, std::time::Duration::from_secs(1)).await.unwrap();
+        assert!(final_result.text.is_empty(), "one unmatched sample requires final decoding");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    #[ignore = "uses installed local recognizers and neutral PCM"]
+    async fn native_sealed_phrase_reuse_keeps_final_text_and_removes_second_decode() {
+        use super::super::companion_models::{prepare, transcribe_live, CompanionPreview};
+        let path = std::env::var_os("LISTENER_LIVE_PHRASE_REPLAY").expect("neutral PCM");
+        let mut pcm = std::fs::read(path).unwrap();
+        pcm.truncate((pcm.len() / 32) * 32);
+        let timeout = std::time::Duration::from_secs(10);
+        for model in [CompanionModel::Paraformer, CompanionModel::SenseVoice] {
+            prepare(model).await.unwrap();
+            let regular = CompanionDictationAsr::new(model);
+            regular.consume_pcm_chunk(&pcm);
+            let started = std::time::Instant::now();
+            let ordinary = regular.transcribe(None, timeout).await.unwrap();
+            let ordinary_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            assert!(!ordinary.text.is_empty());
+
+            let ready = CompanionDictationAsr::new(model);
+            ready.consume_pcm_chunk(&pcm);
+            let (samples, phrase) = ready.sealed_phrase_audio(0, (pcm.len() / 32) as u64).unwrap();
+            let CompanionPreview::Decoded(text) =
+                transcribe_live(model, phrase, timeout, || true).await.unwrap()
+            else {
+                panic!("the isolated recognizer is already prepared");
+            };
+            ready.remember_sealed_phrase_decode(samples, &text);
+            let started = std::time::Instant::now();
+            let reused = ready.transcribe(None, timeout).await.unwrap();
+            let reused_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            assert_eq!(ordinary.text, reused.text);
+            assert_eq!(ordinary.duration_ms, reused.duration_ms);
+            println!("{model:?} final_ms={ordinary_ms:.1} reuse_ms={reused_ms:.1} audio_ms={}", ordinary.duration_ms);
+        }
+    }
 
     #[test]
     fn late_final_coverage_preserves_committed_words_and_rejects_only_certified_quiet() {
