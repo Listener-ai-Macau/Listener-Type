@@ -160,10 +160,18 @@ impl crate::recorder::AudioConsumer for LocalDictationCapture {
 fn local_preview_end_ms(evidence: LocalSpeechEvidence, previous_end: u64) -> Option<u64> {
     let end = match evidence.state {
         LocalSpeechActivityState::Speech => evidence.analyzed_through_ms,
-        LocalSpeechActivityState::NonSpeech => evidence
-            .last_detected_speech_end_ms?
-            .saturating_add(LOCAL_PREVIEW_TAIL_MS)
-            .min(evidence.analyzed_through_ms),
+        LocalSpeechActivityState::NonSpeech => {
+            let speech_end = evidence.last_detected_speech_end_ms?;
+            let padded_end = speech_end.saturating_add(LOCAL_PREVIEW_TAIL_MS);
+            if speech_end > previous_end && padded_end <= evidence.analyzed_through_ms
+                && padded_end >= LOCAL_PREVIEW_FIRST_AUDIO_MS
+            {
+                // The detector has closed a fresh speech range. Refresh the
+                // preview once even when its last words fit inside one tick.
+                return Some(padded_end);
+            }
+            padded_end.min(evidence.analyzed_through_ms)
+        }
         LocalSpeechActivityState::Unknown | LocalSpeechActivityState::PendingSpeech => return None,
     };
     (end >= LOCAL_PREVIEW_FIRST_AUDIO_MS
@@ -1036,8 +1044,8 @@ fn spawn_local_dictation_preview(
                 })
             {
                 log::info!(
-                    "[local-dictation] preview source={source:?} session_id={owner} audio_ms={end} decoded_ms={decoded_ms} engine={}",
-                    capture.asr.model.provider_id()
+                    "[local-dictation] preview source={source:?} session_id={owner} audio_ms={end} decoded_ms={decoded_ms} engine={} activity={:?}",
+                    capture.asr.model.provider_id(), evidence.state
                 );
                 previous_text = text;
             }
@@ -1657,6 +1665,71 @@ mod local_microphone_tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn local_preview_refreshes_a_short_spoken_tail_once_at_the_pause() {
+        let quiet = LocalSpeechEvidence {
+            state: LocalSpeechActivityState::NonSpeech,
+            last_detected_speech_end_ms: Some(4_480),
+            analyzed_through_ms: 4_729,
+            ..Default::default()
+        };
+        assert_eq!(local_preview_end_ms(quiet, 4_200), None);
+        let settled = LocalSpeechEvidence { analyzed_through_ms: 4_730, ..quiet };
+        assert_eq!(local_preview_end_ms(settled, 4_200), Some(4_730));
+        assert_eq!(local_preview_end_ms(settled, 4_480), None);
+        assert_eq!(local_preview_end_ms(settled, 4_730), None);
+        assert_eq!(
+            local_preview_end_ms(LocalSpeechEvidence {
+                state: LocalSpeechActivityState::PendingSpeech, ..settled
+            }, 4_200),
+            None
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "uses installed local recognizers and neutral PCM"]
+    async fn native_short_local_preview_refreshes_words_at_a_pause() {
+        use crate::asr::local::companion_models::{prepare, preview, CompanionModel};
+        use crate::transcript_boundary::content_key;
+
+        let pcm = std::fs::read(std::env::var_os("LISTENER_LIVE_PHRASE_REPLAY").unwrap()).unwrap();
+        for model in [CompanionModel::Paraformer, CompanionModel::SenseVoice] {
+            prepare(model).await.unwrap();
+            let mut gained_words = false;
+            for speech_end in [3_500, 4_200, 5_000, 5_700, 6_400, 7_100] {
+                let previous_end = speech_end - 280;
+                let padded_end = speech_end + LOCAL_PREVIEW_TAIL_MS;
+                assert!(padded_end - previous_end < LOCAL_PREVIEW_STEP_MS);
+                let evidence = LocalSpeechEvidence {
+                    state: LocalSpeechActivityState::NonSpeech,
+                    last_detected_speech_end_ms: Some(speech_end),
+                    analyzed_through_ms: padded_end,
+                    ..Default::default()
+                };
+                let end = local_preview_end_ms(evidence, previous_end).unwrap();
+                let mut paused_pcm = pcm[..speech_end as usize * 32].to_vec();
+                paused_pcm.resize(end as usize * 32, 0);
+                let CompanionPreview::Decoded(before) =
+                    preview(model, paused_pcm[..previous_end as usize * 32].to_vec()).await.unwrap()
+                else { panic!("the isolated model was prepared"); };
+                let began = Instant::now();
+                let CompanionPreview::Decoded(after) = preview(model, paused_pcm).await.unwrap()
+                else { panic!("the isolated model was prepared"); };
+                let before = content_key(&before);
+                let after = content_key(&after);
+                if !before.is_empty() && after.starts_with(&before) && before != after {
+                    println!(
+                        "{model:?} short_pause previous_ms={previous_end} speech_end_ms={speech_end} last_preview_ms={end} decode_ms={} added_chars={}",
+                        began.elapsed().as_millis(), after.chars().count() - before.chars().count(),
+                    );
+                    gained_words = true;
+                    break;
+                }
+            }
+            assert!(gained_words, "{model:?} never advanced on the shortened preview window");
+        }
     }
 
     #[test]
